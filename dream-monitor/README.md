@@ -50,7 +50,7 @@
 
 ## 快速开始
 
-> 本包是 Windows 本地版（2.2.2-local.x），只在本机运行，不含原作者的云服务器部署脚本和截图文件夹。
+> 本包默认面向 Windows 本地运行；Linux 服务器部署见下方「方式三」。
 
 ### 方式一：Windows 本地包（推荐）
 
@@ -61,17 +61,27 @@
 ### 方式二：用自己装的 Python 运行
 
 ```bash
-pip install pyyaml requests
+pip install -r requirements.txt
 python run_local.py --host 127.0.0.1      # 首次运行会从 config.example.yaml 生成 config.yaml
 ```
 
-依赖：PyYAML、requests，其余为标准库。`--port` 可改端口；不加 `--host` 时默认监听 0.0.0.0（局域网可访问登录页）。
+依赖：PyYAML、requests，其余为标准库。`--port` 可改端口；不加 `--host` 时默认监听 0.0.0.0（局域网可访问登录页）。`cli.py login` 需要 Node.js（同目录 `des_helper.js`）。
+
+### 方式三：Linux 服务器（systemd，IP + 端口直接访问）
+
+见 [`LINUX_DEPLOY.md`](LINUX_DEPLOY.md)。`requirements.txt` 列出 Python 依赖，`deploy/` 下是 systemd 单元与安装脚本。服务器上的常驻启动命令：
+
+```bash
+python3 run_local.py --no-open --host 0.0.0.0 --port 8770
+```
+
+浏览器访问 `http://<服务器IP>:8770/`；端口需在主机防火墙与云安全组放行。
 
 ---
 
 ## 工作方式
 
-```
+```text
 ┌──────────────┐   AES-CBC + RSA 封装   ┌────────────────┐
 │  gui_server  │ ─────────────────────► │ appdmkj.5idream│
 │  (HTTP 8770) │ ◄───────────────────── │     .net       │
@@ -103,7 +113,7 @@ python run_local.py --host 127.0.0.1      # 首次运行会从 config.example.ya
 
 **密文构造**：
 
-```
+```text
 d = b64_spaces( AES-CBC( fastjson(参数表), key=随机16位, iv=ReIV ) + "==" + b64( RSA( key ) ) )
 ```
 

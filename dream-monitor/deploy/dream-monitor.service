@@ -1,0 +1,26 @@
+[Unit]
+Description=Dream Monitor - 到梦空间活动看板
+Documentation=file:///opt/dream-monitor/LINUX_DEPLOY.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dreammonitor
+Group=dreammonitor
+WorkingDirectory=/opt/dream-monitor
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3.11 /opt/dream-monitor/run_local.py --no-open --host 0.0.0.0 --port 8770
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/dream-monitor/data -/opt/dream-monitor/config.yaml
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

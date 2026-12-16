@@ -1,0 +1,21 @@
+# 运行时数据与本地凭据（不得提交）
+dream-monitor/config.yaml
+dream-monitor/data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# 编辑器与本地环境
+.idea/
+.vscode/
+*.swp
+.env
+.env.*
+desktop.ini
+
+# 系统文件
+.DS_Store
+Thumbs.db
