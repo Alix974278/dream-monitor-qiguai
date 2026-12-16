@@ -6,7 +6,16 @@ dream-monitor/data/
 __pycache__/
 *.py[cod]
 .venv/
+.pytest_cache/
 
-# 系统/编辑器
+# 编辑器与本地环境
+.idea/
+.vscode/
+*.swp
+.env
+.env.*
+desktop.ini
+
+# 系统文件
 .DS_Store
 Thumbs.db
