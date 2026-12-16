@@ -49,7 +49,7 @@
 
 - 离线测试全量入口：`python check_local.py`（带外网访问拦截，不登录真实账号、不发起真实报名）。
 - 前端断言：`node tests/test_board_ui.cjs`、`node tests/test_board_updates.cjs`。
-- 新增的 Linux 迁移测试：`tests/test_linux_migration.py`（`des_helper.js` 与纯 Python DES 对齐）。
+- Linux 迁移测试：`tests/test_linux_migration.py`（`des_helper.js` 与纯 Python DES 对齐）。
 
 ## 约束
 

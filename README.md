@@ -23,7 +23,7 @@
 
 ## 在 Linux 服务器上运行
 
-源码在 `dream-monitor/`，长期运行用 `deploy/` 下的 systemd 单元与安装脚本；应用直接监听 `8770` 端口，通过 `http://<服务器IP>:8770/` 访问，不依赖 nginx 或域名。完整步骤（Python 3.10+、防火墙、主机名与 NTP 注意事项、管理员页 SSH 隧道）见 [Linux 部署说明](dream-monitor/LINUX_DEPLOY.md)。
+源码在 `dream-monitor/`；要在服务器上长期运行，可以使用 `deploy/` 下的 systemd 单元和安装脚本。应用直接监听 `8770` 端口，通过 `http://<服务器IP>:8770/` 访问，不依赖 nginx 或域名。完整步骤（Python 3.10+、防火墙、主机名与 NTP 注意事项、管理员页 SSH 隧道）见 [Linux 部署说明](dream-monitor/LINUX_DEPLOY.md)。
 
 ## 从哪里看代码
 

@@ -69,7 +69,7 @@ python run_local.py --host 127.0.0.1      # 首次运行会从 config.example.ya
 
 ### 方式三：Linux 服务器（systemd，IP + 端口直接访问）
 
-见 [`LINUX_DEPLOY.md`](LINUX_DEPLOY.md)。`requirements.txt` 列出 Python 依赖，`deploy/` 下是 systemd 单元与安装脚本。服务器上常驻启动命令：
+见 [`LINUX_DEPLOY.md`](LINUX_DEPLOY.md)。`requirements.txt` 列出 Python 依赖，`deploy/` 下是 systemd 单元与安装脚本。服务器上的常驻启动命令：
 
 ```bash
 python3 run_local.py --no-open --host 0.0.0.0 --port 8770

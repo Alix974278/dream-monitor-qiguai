@@ -1,6 +1,6 @@
 # Linux 部署说明（阿里云 ECS · IP + 端口直接访问）
 
-本次部署目标：把 Windows 本地版「到梦空间活动看板」迁移到阿里云 Linux 服务器，保持原有功能不变，以 systemd 服务常驻运行，并让应用直接监听公网端口，通过 **IP + 端口** 访问（不绑定域名、不用 nginx 反代、不依赖 DNS/证书）。
+部署目标是把 Windows 本地版「到梦空间活动看板」迁到阿里云 Linux 服务器，保持原有功能，以 systemd 服务常驻运行。应用直接监听公网端口，通过 **IP + 端口** 访问，不用 nginx 反向代理，也不依赖域名或证书。
 
 > 下文用 `<SERVER_IP>`、`<SSH_PORT>`、`<HOSTNAME>` 作为占位符，实际值见本地运维备忘，不写入公开仓库。
 
@@ -22,14 +22,14 @@
 
 ### 入口说明
 
-- 浏览器直接打开 `http://<SERVER_IP>:8770/` 即登录页，用自己的到梦空间账号登录（首次自动注册）。
-- 应用进程本身监听 `0.0.0.0:8770`，公网请求不经过 nginx（响应头 `Server: DMDesk/2.2.2-local.2.3 Python/3.11.13`，可确认是应用直出）。
+- 浏览器打开 `http://<SERVER_IP>:8770/` 就是登录页，用自己的到梦空间账号登录，首次登录会自动注册。
+- 应用进程本身监听 `0.0.0.0:8770`，公网请求不经过 nginx；响应头中的 `Server: DMDesk/2.2.2-local.2.3 Python/3.11.13` 说明请求由应用直接返回。
 - 之前用过的 nginx 入口（`dm.mingyu1.top`、`metingapi.mingyu1.top/dmkj/`、IP 80 端口的 `dream-monitor-ip.conf`）均已移除；宝塔原来的 IP 停止页占位 vhost `html_<SERVER_IP>.conf` 已从备份恢复，`http://<SERVER_IP>/` 回到部署前的状态。
 - 阿里云安全组实测已放行 TCP 8770（公网 `tcp 8770 OPEN`，curl 返回 200）。若之后安全组策略收紧，需要在阿里云控制台为 8770 添加入方向放行规则。
 
 ### 管理员页
 
-应用的用户管理页只接受 `Host: 127.0.0.1/localhost` 的本机请求，经公网 `IP:8770` 访问 `/admin.html` 与 `/api/admin/*` 会返回 403。需要管理用户时用 SSH 隧道（本地端口被 Windows 保留时换一个高位端口）：
+应用的用户管理页只接受 `Host: 127.0.0.1/localhost` 的本机请求，从公网 `IP:8770` 访问 `/admin.html` 与 `/api/admin/*` 会返回 403。需要管理用户时用 SSH 隧道（本地端口被 Windows 保留时换一个高位端口）：
 
 ```bash
 ssh -p <SSH_PORT> -N -L 8770:127.0.0.1:8770 root@<SERVER_IP>
@@ -58,17 +58,17 @@ ssh -p <SSH_PORT> -N -L 8770:127.0.0.1:8770 root@<SERVER_IP>
 
 服务器侧改动（可回滚）：
 
-1. `dnf install python3.11 python3.11-pip python3.11-pyyaml`，并用清华源安装 `requests`（系统默认 `python3` 是 3.6，跑不了本项目的语法；宝塔内置 Python 3.13 目录权限 700，无法被服务用户使用，因此改用独立 Python 3.11）。
+1. `dnf install python3.11 python3.11-pip python3.11-pyyaml`，并用清华源安装 `requests`（系统默认 `python3` 是 3.6，无法运行本项目代码；宝塔内置 Python 3.13 目录权限 700，服务用户无法使用，因此改用独立的 Python 3.11）。
 2. 新建系统用户 `dreammonitor`，`data/` 与 `config.yaml` 归其所有。
 3. 安装并启用 `dream-monitor.service`，开机自启，监听 `0.0.0.0:8770`。
 4. `ufw allow 8770/tcp comment "dream-monitor"`。
 5. nginx 清理：删除之前新增的 `dream-monitor*.conf` 入口；从备份恢复宝塔原 `html_<SERVER_IP>.conf`。
 6. `/etc/hosts` 增加三行（备份在 `/etc/hosts.bak-dream-monitor`，但该备份早于第 3 行）：
-   - `127.0.0.1 <HOSTNAME>`：**必须**。应用绑定 `0.0.0.0` 时 `http.server` 会调用 `socket.getfqdn('0.0.0.0')`，Python 转而解析本机主机名；该 ECS 的 DNS 解析主机名会卡 20 秒以上，启动日志完全空白、端口也不监听。写入 hosts 后 `getfqdn` 0.01 秒返回。
+   - `127.0.0.1 <HOSTNAME>`：**必须**。应用绑定 `0.0.0.0` 时 `http.server` 会调用 `socket.getfqdn('0.0.0.0')`，Python 转而解析本机主机名；该 ECS 解析本机主机名会超过 20 秒，期间启动日志为空、端口也不监听。写入 hosts 后 `getfqdn` 0.01 秒返回。
    - `106.55.184.199 ntp.tencent.com ntp1.tencent.com`
    - `223.4.249.80 ntp1.aliyun.com`
 
-   后两行原因：该 ECS 访问腾讯云 NTP 域名的 DNS 需 8–13 秒、`ntp1.aliyun.com` 解析到超时 IP，而项目 NTP 客户端总超时 1.25 秒，会导致多提供商交叉校时一直降级。固定解析后实测阿里云 + 腾讯云交叉校时 `ready`。
+   后两行是为了绕开慢解析：该 ECS 访问腾讯云 NTP 域名时 DNS 需要 8–13 秒，`ntp1.aliyun.com` 解析到的 IP 会超时；项目 NTP 客户端总超时只有 1.25 秒，多提供商交叉校时会一直降级。固定解析后实测阿里云 + 腾讯云校时状态为 `ready`。
 
 ## 复现部署步骤
 
@@ -100,12 +100,12 @@ dnf -y install python3.11 python3.11-pip python3.11-pyyaml
 ### 1. 离线测试
 
 ```text
-check_local.py         -> Ran 150 tests ... OK
+check_local.py         -> Ran 152 tests ... OK
 test_board_ui.cjs      -> Board UI: 14 offline assertions passed
 test_board_updates.cjs -> tests 10 / pass 10 / fail 0
 ```
 
-> Windows 上首次运行时 39 项哈希测试失败，原因是 Git `core.autocrlf=true` 把 LF 转成 CRLF；改为 LF 工作树后 146 项全部通过，服务器 Linux 检出（LF）下新增 4 项共 150 项全部通过。
+> Windows 上首次运行时 39 项哈希测试失败，原因是 Git `core.autocrlf=true` 把 LF 转成 CRLF；改为 LF 工作树后 146 项全部通过，服务器 Linux 检出（LF）下新增 6 项共 152 项全部通过。
 
 ### 2. 直接 IP + 端口入口（公网实测）
 
@@ -172,7 +172,7 @@ ufw delete allow 8770/tcp
 
 ## 已知限制与未验证项
 
-- **真实报名流程未验证**：没有可用的到梦空间账号，未执行真实登录、抓取活动、报名或取消报名（只验证到"请求已到达平台并被参数校验拒绝"这一层）。首次登录后请在页面核对活动列表、积分、定时报名状态。
+- **真实报名流程未验证**：没有可用的到梦空间账号，未执行真实登录、抓取活动、报名或取消报名（只验证到「请求已到达平台并被参数校验拒绝」这一层）。首次登录后请在页面核对活动列表、积分、定时报名状态。
 - **仅 HTTP**：IP + 端口直接访问没有 TLS，登录凭据在网络中是明文；建议用 `UFW_ALLOW_FROM` 或云安全组把 8770 限制到可信来源，或后续加 HTTPS 反向代理。
 - **管理员页仅限本机**：公网 `IP:8770/admin.html` 会 403，需 SSH 隧道访问 `127.0.0.1:8770`（见上）。
 - **Windows 控制台响铃**：`notify.py` 的 `console.beep` 仅在 `sys.platform == "win32"` 时响铃；Linux 服务器无桌面控制台，其他通知渠道（Server 酱、Bark、钉钉、企业微信、Telegram、邮件、Webhook）与控制台打印不受影响。
