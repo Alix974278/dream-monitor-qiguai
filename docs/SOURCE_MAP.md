@@ -20,7 +20,7 @@
     ├── users.py                  多用户存储：账号、加密密码、会话、定时计划（users.db）
     ├── store.py / detail_cache.py  活动 SQLite 持久化与跨用户详情缓存
     ├── rules.py / board_rules.py   字段归一化、筛选规则、报名资格判断
-    ├── notify.py                 多渠道通知（Server酱/Bark/钉钉/企业微信/Telegram/邮件/Webhook/控制台）
+    ├── notify.py                 多渠道通知（Server 酱/Bark/钉钉/企业微信/Telegram/邮件/Webhook/控制台）
     ├── cli.py / share.py / watch.py  命令行入口、分享页查询、名额监控
     ├── precision/                校时与提交核心
     │   ├── clock.py              Clock / FrozenClock（UTC 与单调时钟映射）

@@ -37,7 +37,7 @@ ssh -p <SSH_PORT> -N -L 8770:127.0.0.1:8770 root@<SERVER_IP>
 # 若本地 8770 被占：-L 127.0.0.1:28770:127.0.0.1:8770 -> http://127.0.0.1:28770/admin.html
 ```
 
-管理员页必须在独立的 Chrome/Edge 标签页中打开；聊天侧栏或沙盒 iframe 会带 `Sec-Fetch-Site: cross-site`，被应用同源校验拒绝（报错“仅接受本机同源页面的管理请求”）。
+管理员页必须在独立的 Chrome/Edge 标签页中打开；聊天侧栏或沙盒 iframe 会带 `Sec-Fetch-Site: cross-site`，被应用同源校验拒绝（报错「仅接受本机同源页面的管理请求」）。
 
 ## 迁移改动
 
@@ -175,7 +175,7 @@ ufw delete allow 8770/tcp
 - **真实报名流程未验证**：没有可用的到梦空间账号，未执行真实登录、抓取活动、报名或取消报名（只验证到"请求已到达平台并被参数校验拒绝"这一层）。首次登录后请在页面核对活动列表、积分、定时报名状态。
 - **仅 HTTP**：IP + 端口直接访问没有 TLS，登录凭据在网络中是明文；建议用 `UFW_ALLOW_FROM` 或云安全组把 8770 限制到可信来源，或后续加 HTTPS 反向代理。
 - **管理员页仅限本机**：公网 `IP:8770/admin.html` 会 403，需 SSH 隧道访问 `127.0.0.1:8770`（见上）。
-- **Windows 控制台响铃**：`notify.py` 的 `console.beep` 仅在 `sys.platform == "win32"` 时响铃；Linux 服务器无桌面控制台，其他通知渠道（Server酱、Bark、钉钉、企业微信、Telegram、邮件、Webhook）与控制台打印不受影响。
+- **Windows 控制台响铃**：`notify.py` 的 `console.beep` 仅在 `sys.platform == "win32"` 时响铃；Linux 服务器无桌面控制台，其他通知渠道（Server 酱、Bark、钉钉、企业微信、Telegram、邮件、Webhook）与控制台打印不受影响。
 - **`tools/sync_token.py` 上游未提交**：只影响单用户 CLI 在「账号密码登录失败后从手机内存捞 token」的回退路径；网页多用户模式使用账号密码直登（`login_account`），不依赖该脚本。
 - **首次 DNS 解析偶发慢**：该 ECS 对 `5idream.net` 等域名偶发 8–13 秒解析超时（实测第二次即恢复），不影响已建立会话，但首次打开可能略慢。
 - **安全组**：当前实测 8770 公网可达；如果阿里云安全组规则后续被改回默认拒绝，需要在控制台放行 TCP 8770。

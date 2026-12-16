@@ -81,7 +81,7 @@ python3 run_local.py --no-open --host 0.0.0.0 --port 8770
 
 ## 工作方式
 
-```
+```text
 ┌──────────────┐   AES-CBC + RSA 封装   ┌────────────────┐
 │  gui_server  │ ─────────────────────► │ appdmkj.5idream│
 │  (HTTP 8770) │ ◄───────────────────── │     .net       │
@@ -113,7 +113,7 @@ python3 run_local.py --no-open --host 0.0.0.0 --port 8770
 
 **密文构造**：
 
-```
+```text
 d = b64_spaces( AES-CBC( fastjson(参数表), key=随机16位, iv=ReIV ) + "==" + b64( RSA( key ) ) )
 ```
 
