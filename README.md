@@ -4,6 +4,8 @@
 
 **[下载 v2.8.0 Windows 完整包](https://github.com/Alix974278/dream-monitor-qiguai/releases/tag/v2.8.0)** · [在线浏览源码](dream-monitor/) · [版本下载与更新记录](https://github.com/Alix974278/dream-monitor-qiguai/releases)
 
+[旧版 v2.5.1（实测可用）](https://github.com/Alix974278/dream-monitor-qiguai/releases/tag/v2.5.1)
+
 ## 怎么定时抢课
 
 1. **选课。** 登录后打开「我能报名」，最近要开抢的活动排在前面。卡片上的「报名开始」就是开抢时间，按北京时间显示。
