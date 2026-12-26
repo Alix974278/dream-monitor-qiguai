@@ -224,9 +224,11 @@ class PreciseSignupTests(unittest.TestCase):
                 before = len(self.router.calls)
                 ctx = self.prepare()
                 self.assertEqual((ctx.status, ctx.note), ("verify_required", VERIFY_MESSAGE))
-                self.assertFalse(ctx.prefetched)
-                # 用户验证放行后重试：清缓存重读表单并直接提交。
+                # v2.8.0 内嵌验证：表单已预读，等用户弹窗验证后带 proof 提交。
                 before_posts = len(self.router.submitted())
+                if ctx.prefetched:
+                    self.assertEqual(signup.submit(ctx)["status"], "verify_required")
+                    self.assertTrue(signup.set_captcha_proof(ctx, captcha_value="7"))
                 self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
                 self.assertEqual(len(self.router.submitted()), before_posts + 1)
 

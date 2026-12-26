@@ -17,7 +17,7 @@ from email.utils import parsedate_to_datetime
 from typing import Callable
 
 from dmclient import ApiError, AuthExpired, DreamClient, PATH_SIGNUP_SUBMIT
-from verification import MANUAL_MESSAGE, VERIFY_MESSAGE, requires_verification, verified_signup_id
+from verification import MANUAL_MESSAGE, VERIFY_MESSAGE, challenge_from_info, requires_verification, verified_signup_id
 
 _CHECK_MANUALLY = "核验遇到验证码，请在到梦空间 App 查看报名记录，不重复提交。"
 
@@ -34,7 +34,7 @@ class _Prepared:
         "prepared_at", "prefetched", "note", "_hub", "_source", "_uid",
         "_token", "_ua", "_jpush", "_client", "_aid", "_builder", "_now",
         "_monotonic", "_is_current", "_data", "_result", "_lock", "_closed",
-        "_session_closed",
+        "_session_closed", "_challenge", "_proof",
     )
 
     def __repr__(self) -> str:
@@ -47,9 +47,27 @@ class _Prepared:
 
 
 def _result(status: str, code: str = "", msg: str = "", signup_id: str = "",
-            retry_after: float | None = None) -> dict:
-    return {"status": status, "code": code, "msg": msg,
-            "signup_id": signup_id, "retry_after": retry_after}
+            retry_after: float | None = None, challenge: dict | None = None) -> dict:
+    r = {"status": status, "code": code, "msg": msg,
+         "signup_id": signup_id, "retry_after": retry_after}
+    if challenge:
+        r["challenge"] = {k: challenge.get(k, "") for k in ("kind","captcha_id","question")}
+    return r
+
+
+def set_captcha_proof(ctx: _Prepared, validate: str = "", captcha_value: str = "") -> bool:
+    """用户在助手弹窗手动验证后回传 proof；一次性，提交后清除。"""
+    validate = str(validate or "")[:4096]; captcha_value = str(captcha_value or "")[:64]
+    if not validate and not captcha_value:
+        return False
+    with ctx._lock:
+        ctx._proof = {"validate": validate, "captcha_value": captcha_value}
+    return True
+
+
+def get_challenge(ctx: _Prepared) -> dict:
+    ch = getattr(ctx, "_challenge", None) or {}
+    return {k: ch.get(k, "") for k in ("required","kind","captcha_id","question")}
 
 
 def _code(value) -> str:
@@ -107,7 +125,8 @@ def _read_form(ctx: _Prepared) -> None:
     _assert_current(ctx)
     info = ctx._client.signup_form(ctx._aid)
     _assert_current(ctx)
-    if requires_verification(info):
+    ctx._challenge = challenge_from_info(info)
+    if requires_verification(info) and not ctx._challenge.get("captcha_id") and ctx._challenge.get("kind") not in ("yidun","arithmetic"):
         raise _Stopped("verify_required", "MANUAL_REQUIRED", VERIFY_MESSAGE)
     # Use exactly the caller's original _build_signup_data, including its normal
     # no-fields representation. A failed request never becomes an empty form.
@@ -152,6 +171,7 @@ def prepare(hub, aid: str, build_data: Callable, clock,
     ctx._monotonic = getattr(clock, "monotonic", time.monotonic)
     ctx._is_current = is_current
     ctx._data, ctx._result = None, None
+    ctx._challenge, ctx._proof = {}, None
     ctx._lock, ctx._closed = threading.Lock(), threading.Event()
     ctx._session_closed = False
     ctx.prepared_at, ctx.prefetched, ctx.note = None, False, ""
@@ -164,7 +184,11 @@ def prepare(hub, aid: str, build_data: Callable, clock,
             configured_timeout = 3.0
         client.timeout = min(3.0, configured_timeout) if configured_timeout > 0 else 3.0
         _read_form(ctx)
-        ctx.note = "已按原版读取报名表单，到点直接提交。"
+        if ctx._challenge.get("required"):
+            ctx._result = _result("verify_required", "CAPTCHA_REQUIRED", VERIFY_MESSAGE, challenge=ctx._challenge)
+            ctx.note = VERIFY_MESSAGE
+        else:
+            ctx.note = "已按原版读取报名表单，到点直接提交。"
     except _Stopped as exc:
         ctx._result = _stop_result(exc)
         ctx.note = exc.message
@@ -241,11 +265,18 @@ def submit(ctx: _Prepared, on_send: Callable[[dict], None] | None = None) -> dic
                 return dict(ctx._result)
             if ctx._result is not None and ctx._result["status"] in (
                     "verify_required", "manual_required"):
-                # 用户已在 App 完成验证后重试：清缓存并重读表单，服务端放行则直提。
-                ctx._result, ctx.prefetched, ctx._data = None, False, None
+                if ctx._proof:
+                    ctx._result = None  # 已有弹窗验证 proof，保留表单直接提交
+                elif ctx.prefetched and ctx._challenge.get("required"):
+                    return dict(ctx._result)  # 等用户在助手弹窗验证
+                else:
+                    ctx._result, ctx.prefetched, ctx._data = None, False, None
             if not ctx.prefetched:
                 try:
                     _read_form(ctx)
+                    if ctx._challenge.get("required") and not ctx._proof:
+                        ctx._result = _result("verify_required", "CAPTCHA_REQUIRED", VERIFY_MESSAGE, challenge=ctx._challenge)
+                        return dict(ctx._result)
                     ctx.note = "已在提交前沿用原版读取报名表单。"
                 except Exception as exc:
                     ctx._result = _error(ctx, exc, sent=False, form=True)
@@ -271,7 +302,14 @@ def submit(ctx: _Prepared, on_send: Callable[[dict], None] | None = None) -> dic
 
             ctx._client.before_request = before_request
             try:
-                data = ctx._client.submit(ctx._aid, data=ctx._data)
+                proof = ctx._proof or {}
+                ctx._proof = None  # validate 一次性，用后清除
+                try:
+                    data = ctx._client.submit(ctx._aid, data=ctx._data,
+                        validate=proof.get("validate",""), captcha_value=proof.get("captcha_value",""),
+                        use_number="1" if proof.get("validate") else "0")
+                except TypeError:
+                    data = ctx._client.submit(ctx._aid, data=ctx._data)
                 if requires_verification(data):
                     ctx._result = _manual_result()
                 else:

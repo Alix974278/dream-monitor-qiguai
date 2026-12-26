@@ -98,6 +98,8 @@ class _Job:
     sent_attempts: set[int] = field(default_factory=set)
     verify_alerted: bool = False
     verify_since: float | None = None
+    challenge: dict = field(default_factory=dict)
+    proof_ready: bool = False
 
 
 class Scheduler:
@@ -146,6 +148,27 @@ class Scheduler:
                 self._on_verify(job.uid, job.aid, job.name, VERIFY_MESSAGE)
             except Exception:
                 pass
+
+    def provide_captcha(self, uid, aid, validate="", captcha_value=""):
+        """用户在助手弹窗手动验证后回传 proof，唤醒等待中的任务自动提交。"""
+        with self._lock:
+            job = self._jobs.get((str(uid), str(aid)))
+            if job is None or job.context is None:
+                return False
+            hub = job.hub
+        ok = False
+        setter = getattr(hub, "set_captcha_proof", None)
+        if setter:
+            try: ok = bool(setter(job.context, validate=validate, captcha_value=captcha_value))
+            except Exception: ok = False
+        if ok:
+            with self._lock:
+                job.proof_ready = True
+                job.verify_alerted = False
+                if job.phase in {"verification_waiting", "verification_retrying"}:
+                    job.message = "已收到验证，助手将自动提交。"
+            self.wake()
+        return ok
 
     def start(self):
         with self._lock:
@@ -386,6 +409,16 @@ class Scheduler:
         try:
             context = job.hub.prepare_signup(job.aid)
             manual = _manual_required(context)
+            _ch = {}
+            try:
+                from precision.signup import get_challenge as _gc
+                _ch = _gc(context)
+            except Exception:
+                _ch = {}
+            if _ch.get("required"):
+                manual = True
+            with self._lock:
+                if _ch: job.challenge = _ch
             with self._lock:
                 job.context = context
                 job.prefetched = (bool(_get(context, "prefetched", False))
@@ -400,7 +433,7 @@ class Scheduler:
             with self._lock:
                 job.in_flight = False
         if manual:
-            # 预热命中验证码：非终态，强提醒用户去 App 验证，DB 保持 claimed。
+            # 预热命中验证码：非终态，强提醒用户在助手弹窗验证，DB 保持 claimed。
             self._alert_verify(job)
             with self._lock:
                 job.phase = "verification_waiting"
@@ -537,7 +570,10 @@ class Scheduler:
                     return
                 job.result_status = status
             if status == "verify_required":
-                # 开抢撞验证码：强提醒 + 800ms 重试兜底，用户验证完即直提。
+                _ch = _get(result, "challenge")
+                if isinstance(_ch, dict) and _ch:
+                    with self._lock: job.challenge = {**_ch, "required": True}
+                # 开抢撞验证码：强提醒弹窗，proof 到达后 800ms 内直提。
                 self._alert_verify(job)
                 now = self.clock.monotonic()
                 if verify_deadline is None:
@@ -576,14 +612,24 @@ class Scheduler:
             return
 
     def _verify_wait(self, job, until):
-        """预热等待验证：每 VERIFY_POLL 重读表单，放行后 phase 离开 waiting。"""
+        """等待用户在助手弹窗完成验证；proof 到达或到时后离开 waiting。
+        validate 一次性且窗口未知，UI 引导开抢前约15秒内完成。"""
         while job.phase == "verification_waiting":
+            if job.proof_ready:
+                with self._lock:
+                    job.phase = "waiting"
+                    job.message = "已收到验证，等待开抢自动提交。"
+                return True
             if self.clock.monotonic() >= until:
                 return True
-            if not self._wait_until(job, min(until, self.clock.monotonic() + VERIFY_POLL)):
+            if not self._wait_until(job, min(until, self.clock.monotonic() + 0.8)):
                 return False
-            if not self._prepare(job):
-                return False
+            if not job.challenge:
+                # 未拿到 captchaId（如预读异常）：定期重读表单尝试捕获挑战。
+                if not self._prepare(job):
+                    return False
+                if job.phase != "verification_waiting":
+                    return True
         return True
 
     def _run(self, job):
@@ -671,6 +717,7 @@ class Scheduler:
                         "prepare_note": str(_get(job.context, "note", None) or job.prepare_note)[:500],
                         "in_flight": job.in_flight, "needs_confirmation": job.needs_confirmation,
                         "verify_required": job.phase in {"verification_waiting", "verification_retrying"},
+                        "challenge": {k: job.challenge.get(k, "") for k in ("kind","captcha_id","question")} if job.challenge else {},
                         "result_status": job.result_status, "message": job.message,
                     },
                 }

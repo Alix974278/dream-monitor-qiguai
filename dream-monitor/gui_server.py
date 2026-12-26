@@ -458,6 +458,9 @@ class Hub:
     def submit_prepared(self, prepared, *, on_send=None):
         return precise_signup.submit(prepared, on_send=on_send)
 
+    def set_captcha_proof(self, prepared, validate="", captcha_value=""):
+        return precise_signup.set_captcha_proof(prepared, validate=validate, captcha_value=captcha_value)
+
     def confirm_signup(self, prepared):
         return precise_signup.confirm(prepared)
 
@@ -1123,6 +1126,14 @@ class Handler(SimpleHTTPRequestHandler):
                     SCHED.wake()
             hub.log(f"已设定时报名：{name[:20]}｜{time.strftime('%m-%d %H:%M:%S', time.localtime(at_f))}")
             self._json({"ok": True, "msg": "已设定时报名", "at": at_f})
+        elif u.path == "/api/verify/complete":
+            aid = str(body.get("aid") or "").strip()
+            ok = False
+            if SCHED is not None and aid:
+                ok = SCHED.provide_captcha(uid, aid,
+                    validate=str(body.get("validate") or "")[:4096],
+                    captcha_value=str(body.get("captchaValue") or body.get("captcha_value") or "")[:64])
+            self._json({"ok": bool(ok), "msg": "已收到验证，助手将自动提交。" if ok else "没有等待验证的任务，请刷新。"})
         elif u.path in ("/api/signup", "/api/cancel"):
             aid = str(body.get("aid") or "").strip()
             try:

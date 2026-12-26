@@ -245,7 +245,7 @@ function alertVerification(task) {
     });
   } catch (_) {}
   if (window.Notification && Notification.permission === "granted") {
-    new Notification("需要你本人验证", { body: `「${task.name || task.aid}」请打开到梦空间 App 完成验证码，不要在 App 报名，助手会自动继续。` });
+    new Notification("需要你本人验证", { body: `「${task.name || task.aid}」请在助手弹窗里完成验证码，不要打开 App，助手会自动提交。` });
   } else if (window.Notification && Notification.permission === "default") {
     Notification.requestPermission().catch(() => {});
   }
@@ -258,8 +258,8 @@ function renderVerificationNotice() {
   const notice = $("verify-notice");
   notice.hidden = !pending.length || view === "auto";
   const message = pending.length === 1 && pending[0].name
-    ? `「${pending[0].name}」请打开到梦空间 App 完成验证码（不要在 App 报名），助手会自动继续提交`
-    : `有 ${pending.length} 项报名需要在到梦空间 App 验证`;
+    ? `「${pending[0].name}」请在助手弹窗里完成验证码（不要打开 App），助手会自动提交`
+    : `有 ${pending.length} 项报名需要在助手弹窗验证`;
   if ($("verify-summary").textContent !== message) $("verify-summary").textContent = message;
 }
 
@@ -273,9 +273,10 @@ $("verify-view").addEventListener("click", () => {
 function verificationMarkup(aid, task) {
   return `<section class="verify-card" data-verification="${esc(aid)}" data-version="${esc(task.created)}">
     <strong>需人工验证 · 活动 ID ${esc(aid)}</strong>
-    <p>请用同一账号打开到梦空间 App，找到这项活动，完成验证并确认报名。助手已停止提交。</p>
+    <p>请在助手弹窗里完成验证码，不要打开 App（会把助手踢下线）。建议开抢前约15秒内完成，验证完助手自动提交。</p>
     <div class="verify-actions">
-      <button type="button" class="btn btn--solid btn--sm" data-verify="check">核验报名结果</button>
+      <button type="button" class="btn btn--solid btn--sm" data-captcha-open="${esc(aid)}">在助手里验证</button>
+      <button type="button" class="btn btn--ghost btn--sm" data-verify="check">核验报名结果</button>
       <button type="button" class="btn btn--ghost btn--sm" data-verify="dismiss">移除提醒</button>
     </div>
     <p class="verify-result" role="status">核验只查询个人报名记录，不会再次报名。</p>
@@ -1237,3 +1238,54 @@ document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearTimeout(autoPollTimer);
   else loadAuto();
 });
+
+/* ---- 助手内嵌验证码（v2.8.0）：用户本人手动验证，proof 回传后自动提交 ---- */
+async function postCaptcha(aid, payload){
+  const r = await fetch("/api/verify/complete",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({aid, ...payload})});
+  const j = await r.json().catch(()=>({}));
+  toast(j.msg || (j.ok?"已收到验证":"验证回传失败"));
+  return j.ok;
+}
+function openCaptcha(aid){
+  const task = S.auto?.[aid] || {};
+  const ch = task.timing?.challenge || {};
+  const old = document.getElementById("captcha-modal"); if(old) old.remove();
+  const m = document.createElement("div"); m.id="captcha-modal";
+  m.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center";
+  m.innerHTML = `<div style="background:#fff;color:#111;border-radius:14px;padding:20px;max-width:420px;width:92%">
+    <h3 style="margin:0 0 8px">完成验证码</h3>
+    <p style="margin:0 0 12px;font-size:14px">不要打开 App。建议开抢前约15秒内完成，验证完助手自动提交。</p>
+    <div id="captcha-box"></div>
+    <div id="captcha-arith" hidden>
+      <p id="captcha-q"></p>
+      <input id="captcha-answer" inputmode="numeric" placeholder="输入计算结果" style="width:100%;padding:10px;box-sizing:border-box">
+      <button id="captcha-submit" class="btn btn--solid" style="margin-top:10px;width:100%">提交验证</button>
+    </div>
+    <p id="captcha-status" role="status" style="font-size:13px"></p>
+    <button id="captcha-close" class="btn btn--ghost" style="width:100%">关闭</button></div>`;
+  document.body.appendChild(m);
+  m.querySelector("#captcha-close").onclick=()=>m.remove();
+  const status=m.querySelector("#captcha-status");
+  if(ch.kind==="arithmetic" || !ch.captcha_id){
+    m.querySelector("#captcha-arith").hidden=false;
+    m.querySelector("#captcha-q").textContent = ch.question || "请输入验证码计算结果";
+    m.querySelector("#captcha-submit").onclick=async()=>{
+      const v=m.querySelector("#captcha-answer").value.trim();
+      if(!v){status.textContent="先输入答案";return;}
+      if(await postCaptcha(aid,{captchaValue:v})) m.remove();
+    };
+    return;
+  }
+  status.textContent="正在加载易盾验证…";
+  const load=()=>{ try{
+    initNECaptcha({captchaId:ch.captcha_id, element:"#captcha-box", mode:"float", width:"320px",
+      onVerify:(err,data)=>{ if(err){status.textContent="验证未通过，请重试";return;}
+        postCaptcha(aid,{validate:data.validate}).then(ok=>{ if(ok) m.remove(); }); },
+      onReady:()=>{status.textContent="请按提示完成验证";} }, ()=>{}, ()=>{status.textContent="易盾加载失败，请检查网络后重试";});
+  }catch(e){ status.textContent="易盾加载失败："+e.message; } };
+  if(window.initNECaptcha) load();
+  else { const sc=document.createElement("script"); sc.src="https://cstaticdun.126.net/load.min.js";
+    sc.onload=load; sc.onerror=()=>{status.textContent="易盾脚本加载失败，请检查网络";}; document.head.appendChild(sc); }
+}
+document.addEventListener("click",(e)=>{ const b=e.target.closest("[data-captcha-open]"); if(b) openCaptcha(b.dataset.captchaOpen); });

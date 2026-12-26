@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = json.loads((ROOT / "UPSTREAM_BASELINE.json").read_text(encoding="utf-8"))
 SOURCE_BASELINE = json.loads((ROOT / "FUNCTION_SOURCE_BASELINE.json").read_text(encoding="utf-8"))
-HANDOFF = json.loads((ROOT / "V27_VERIFICATION_BASELINE.json").read_text(encoding="utf-8"))
+HANDOFF = json.loads((ROOT / "V28_VERIFICATION_BASELINE.json").read_text(encoding="utf-8"))
 
 
 class OriginalCompatibilityTests(unittest.TestCase):
@@ -35,13 +35,15 @@ class OriginalCompatibilityTests(unittest.TestCase):
                     expected_source = SOURCE_BASELINE[file][name]
                     if (file, name) == ("gui_server.py", "Hub.signup"):
                         expected_source = HANDOFF["Hub.signup"]
+                    if (file, name) == ("dmclient.py", "DreamClient.submit"):
+                        expected_source = HANDOFF["DreamClient.submit"]
                     actual_source = hashlib.sha256(ast.get_source_segment(source, node).encode()).hexdigest()
                     self.assertEqual(actual_source, expected_source)
 
-    def test_v23_protected_files_except_explicit_v27_changes(self):
+    def test_v23_protected_files_except_explicit_v28_changes(self):
         protected = json.loads((ROOT / "V23_PROTECTED_BASELINE.json").read_text(encoding="utf-8"))
         for file, digest in protected.items():
             with self.subTest(file=file):
-                if file in {"users.py", "autosign.py", "precision/signup.py"}:
+                if file in {"users.py", "autosign.py", "precision/signup.py", "dmclient.py"}:
                     digest = HANDOFF["files"][file]
                 self.assertEqual(hashlib.sha256((ROOT / file).read_bytes()).hexdigest(), digest)

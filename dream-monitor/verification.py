@@ -10,8 +10,8 @@ MANUAL_MESSAGE = (
     "再回到助手核验报名结果。助手不会重复提交。"
 )
 VERIFY_MESSAGE = (
-    "需要你本人验证：请现在打开到梦空间官方 App，用同一账号完成验证码；"
-    "不要在 App 里报名，验证完助手会自动继续提交。"
+    "需要你本人验证：请在助手弹窗里完成验证码（不要打开 App，会把助手踢下线）；"
+    "验证完助手会自动继续提交。"
 )
 
 # Preserve the existing rate limit, session, already registered and full paths.
@@ -28,7 +28,7 @@ _EN_PROMPT = re.compile(r"\bcaptcha\s+(?:is\s+)?(?:required|invalid|expired)\b",
 _FLAG = re.compile(
     r"(?:is)?(?:need|requires?)(?:captcha|verifycode|verificationcode|validatecode|checkcode)(?:flag)?"
     r"|(?:captcha|verifycode|verificationcode|validatecode|checkcode)(?:required|flag)"
-    r"|(?:is|has|show|enable)?captcha"
+    r"|(?:is|has|show|enable|open)?captcha"
 )
 
 
@@ -136,6 +136,17 @@ def extract_challenge(value) -> dict:
         if any(isinstance(k, str) and _FLAG.fullmatch(k.lower().replace("_", ""))
                for k in body):
             source = "flag"
+    # 易盾/算术字段实证：info 下发 openCaptcha+captchaId，或 needCaptcha。
+    data = body.get("data") if isinstance(body, dict) else None
+    merged = {}
+    if isinstance(data, dict): merged.update(data)
+    if isinstance(body, dict): merged.update({k:v for k,v in body.items() if k!="data"})
+    captcha_id = str(merged.get("captchaId") or merged.get("captcha_id") or "")[:128]
+    if merged.get("openCaptcha") in (True,1,"1","true") or captcha_id:
+        return {"required": True, "kind": "yidun", "source": "info", "captcha_id": captcha_id}
+    if merged.get("needCaptcha") in (True,1,"1","true"):
+        q = str(merged.get("captchaQuestion") or merged.get("question") or "")[:200]
+        return {"required": True, "kind": "arithmetic", "source": "info", "captcha_id": captcha_id, "question": q}
     kind = "human"
     for name, words in (("slider", ("滑块", "拖动", "滑动")),
                         ("arithmetic", ("算术", "数学", "计算结果")),
@@ -145,4 +156,22 @@ def extract_challenge(value) -> dict:
         if any(w in text for w in words):
             kind = name
             break
-    return {"required": True, "kind": kind, "source": source}
+    return {"required": True, "kind": kind, "source": source, "captcha_id": captcha_id}
+
+
+def challenge_from_info(info) -> dict:
+    """从 signup/info 提取内嵌验证所需信息（captchaId/题面），无验证返回 required=False。"""
+    ch = extract_challenge(info)
+    if ch.get("required"):
+        return ch
+    data = info.get("data") if isinstance(info, dict) else None
+    merged = {}
+    if isinstance(data, dict): merged.update(data)
+    if isinstance(info, dict): merged.update({k:v for k,v in info.items() if k!="data"})
+    cid = str(merged.get("captchaId") or "")[:128]
+    if cid or merged.get("openCaptcha") in (True,1,"1","true"):
+        return {"required": True, "kind": "yidun", "source": "info", "captcha_id": cid}
+    if merged.get("needCaptcha") in (True,1,"1","true"):
+        return {"required": True, "kind": "arithmetic", "source": "info", "captcha_id": cid,
+                "question": str(merged.get("captchaQuestion") or merged.get("question") or "")[:200]}
+    return {"required": False, "kind": "", "source": "", "captcha_id": ""}

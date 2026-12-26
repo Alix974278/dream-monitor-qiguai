@@ -439,20 +439,29 @@ class DreamClient:
         """报名前拉表单（字段模板）。和 signup_info 是同一个接口。"""
         return self.signup_info(activity_id)
 
-    def submit(self, activity_id: str, data: str = "[]", remark: str = "") -> Any:
+    def submit(self, activity_id: str, data: str = "[]", remark: str = "",
+               validate: str = "", captcha_value: str = "",
+               use_number: str = "0", use_number_date: str = "") -> Any:
         """提交报名。data 是报名表单的 JSON 字符串（不是对象）。
 
         实测（App 5.0.0 内存抓的真参数）：
         activityId / data / jPushId / remark / useNumber / uid / token / version / timestamp
         —— 少 jPushId 或 useNumber 就是 -2000，jPushId 还必须与本机 standardUA 里的一致。
         """
-        return self._post(PATH_SIGNUP_SUBMIT, {
+        params = {
             "activityId": str(activity_id),
             "data": data,
             "remark": remark,
-            "useNumber": "0",
+            "useNumber": str(use_number or "0"),
             "jPushId": self.jpush,
-        })
+        }
+        if validate:
+            params["validate"] = validate
+        if captcha_value:
+            params["captchaValue"] = captcha_value
+        if use_number_date:
+            params["useNumberDate"] = use_number_date
+        return self._post(PATH_SIGNUP_SUBMIT, params)
 
     def cancel(self, signup_id: str) -> Any:
         """取消报名。要的是 signUpId（详情里的 signUpId 字段），不是 activityId。"""
