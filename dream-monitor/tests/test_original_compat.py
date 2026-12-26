@@ -1,4 +1,4 @@
-"""The user's working login/catalog/filter/manual flow must stay original."""
+"""Keep original login/catalog/form functions and pin v2.7's handoff changes separately."""
 import ast
 import hashlib
 import json
@@ -9,6 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 BASELINE = json.loads((ROOT / "UPSTREAM_BASELINE.json").read_text(encoding="utf-8"))
 SOURCE_BASELINE = json.loads((ROOT / "FUNCTION_SOURCE_BASELINE.json").read_text(encoding="utf-8"))
+HANDOFF = json.loads((ROOT / "V27_VERIFICATION_BASELINE.json").read_text(encoding="utf-8"))
 
 
 class OriginalCompatibilityTests(unittest.TestCase):
@@ -32,11 +33,15 @@ class OriginalCompatibilityTests(unittest.TestCase):
                     # and portable; keep its original source baseline unchanged.
                     source = (ROOT / file).read_text(encoding="utf-8")
                     expected_source = SOURCE_BASELINE[file][name]
+                    if (file, name) == ("gui_server.py", "Hub.signup"):
+                        expected_source = HANDOFF["Hub.signup"]
                     actual_source = hashlib.sha256(ast.get_source_segment(source, node).encode()).hexdigest()
                     self.assertEqual(actual_source, expected_source)
 
-    def test_v23_admin_scheduler_and_api_files_are_byte_identical(self):
+    def test_v23_protected_files_except_explicit_v27_changes(self):
         protected = json.loads((ROOT / "V23_PROTECTED_BASELINE.json").read_text(encoding="utf-8"))
         for file, digest in protected.items():
             with self.subTest(file=file):
+                if file in {"users.py", "autosign.py", "precision/signup.py"}:
+                    digest = HANDOFF["files"][file]
                 self.assertEqual(hashlib.sha256((ROOT / file).read_bytes()).hexdigest(), digest)

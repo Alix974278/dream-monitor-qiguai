@@ -340,9 +340,43 @@ class Users:
             ).fetchall()
         return [dict(r) for r in rows]
 
+    def record_manual_signup(self, uid: str, aid: str, name: str, note: str) -> bool:
+        """记录立即报名的验证提醒。只写终态，调度器永远不会接管它。"""
+        now = time.time()
+        with self._db() as c:
+            return c.execute(
+                "INSERT INTO auto_signup (uid,aid,name,join_start,status,note,created,fired_at) "
+                "SELECT ?,?,?,?,'manual_now',?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE uid=?) "
+                "ON CONFLICT(uid,aid) DO UPDATE SET status='manual_now', name=excluded.name, "
+                "join_start=excluded.join_start, created=excluded.created, note=excluded.note, "
+                "fired_at=excluded.fired_at WHERE auto_signup.status IN ('failed','cancelled','success')",
+                (str(uid), str(aid), name, now, note, now, now, str(uid)),
+            ).rowcount == 1
+
+    def recover_manual_reminders(self) -> None:
+        """让旧版明确的验证失败也能使用核验按钮，不重新排队。"""
+        from verification import MANUAL_MESSAGE, requires_verification
+        with self._db() as c:
+            rows = c.execute("SELECT uid,aid,created,note FROM auto_signup WHERE status='failed'").fetchall()
+            for row in rows:
+                if requires_verification(row["note"]):
+                    c.execute(
+                        "UPDATE auto_signup SET status='manual_required',note=? "
+                        "WHERE uid=? AND aid=? AND created=? AND status='failed'",
+                        (MANUAL_MESSAGE, row["uid"], row["aid"], row["created"]),
+                    )
+
+    def remove_manual_signup(self, uid: str, aid: str, created: float) -> bool:
+        with self._db() as c:
+            return c.execute(
+                "DELETE FROM auto_signup WHERE uid=? AND aid=? AND created=? "
+                "AND status IN ('manual_required','manual_now')", (str(uid), str(aid), created)
+            ).rowcount == 1
+
     def auto_map(self, uid: str) -> dict:
         """aid -> {status, join_start} 供列表页标记用。"""
-        return {r["aid"]: {"status": r["status"], "join_start": r["join_start"]}
+        return {r["aid"]: {"status": r["status"], "join_start": r["join_start"],
+                           "created": r["created"], "name": r["name"]}
                 for r in self.auto_list(uid)}
 
     def auto_del(self, uid: str, aid: str) -> None:
@@ -439,25 +473,25 @@ class Users:
 def _selftest() -> None:
     import tempfile
 
-    d = Path(tempfile.mkdtemp(prefix="dmusers_"))
-    u = Users(d)
-    rec = u.upsert(uid="62153844", account="18281107989", password="96287248Ly.",
-                   token="abc", name="刘烨", school="四川职业技术学院")
-    assert rec["uid"] == "62153844", rec
-    assert u.get("62153844")["token"] == "abc"
-    assert u.by_account("18281107989")["name"] == "刘烨"
-    assert u.check_password(rec, "96287248Ly.") is True
-    assert u.check_password(rec, "96287248ly.") is False
-    assert u.password_of("62153844") == "96287248Ly."
-    # 密文里不该出现明文
-    raw = (d / "users.db").read_bytes()
-    assert b"96287248" not in raw, "密码明文落盘了"
-    sid = u.new_session("62153844")
-    assert u.session_uid(sid) == "62153844"
-    assert u.session_uid("bogus") is None
-    u.drop_session(sid)
-    assert u.session_uid(sid) is None
-    print("users selftest: OK")
+    with tempfile.TemporaryDirectory(prefix="dmusers_test_") as tmp:
+        d = Path(tmp)
+        u = Users(d)
+        uid, account, password = "90000001", "demo@example.invalid", "Synthetic_Test_Only"
+        rec = u.upsert(uid=uid, account=account, password=password,
+                       token="test-token", name="测试用户", school="演示学校")
+        assert rec["uid"] == uid, rec
+        assert u.get(uid)["token"] == "test-token"
+        assert u.by_account(account)["name"] == "测试用户"
+        assert u.check_password(rec, password) is True
+        assert u.check_password(rec, password.lower()) is False
+        assert u.password_of(uid) == password
+        assert password.encode() not in (d / "users.db").read_bytes(), "密码明文落盘了"
+        sid = u.new_session(uid)
+        assert u.session_uid(sid) == uid
+        assert u.session_uid("bogus") is None
+        u.drop_session(sid)
+        assert u.session_uid(sid) is None
+        print("users selftest: OK")
 
 
 if __name__ == "__main__":

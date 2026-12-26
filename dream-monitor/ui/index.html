@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>到梦空间 · 活动看板</title>
-<link rel="stylesheet" href="/app.css?v=2.5.1">
+<link rel="stylesheet" href="/app.css?v=2.6.0">
 </head>
 <body class="board-app">
 <div class="shell">
@@ -72,6 +72,12 @@
       <span class="notice-ico" aria-hidden="true">!</span>
       <p class="notice-text" id="notice-text"></p>
       <button class="btn btn--solid btn--sm" id="notice-act" type="button">重新登录</button>
+    </div>
+
+    <div class="notice verify-notice" id="verify-notice" hidden>
+      <span class="notice-ico" aria-hidden="true">!</span>
+      <p class="notice-text" id="verify-summary" role="status"></p>
+      <button class="btn btn--ghost btn--sm" id="verify-view" type="button">查看提醒</button>
     </div>
 
     <div class="scroll">
@@ -202,6 +208,6 @@
 <noscript><p style="padding:24px;color:#A8B0BB">这个看板需要 JavaScript。</p></noscript>
 <script src="/board.js?v=2.5.1"></script>
 <script src="/board-updates.js?v=2.5.1"></script>
-<script src="/app.js?v=2.5.1"></script>
+<script src="/app.js?v=2.6.0"></script>
 </body>
 </html>

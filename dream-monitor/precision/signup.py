@@ -17,6 +17,9 @@ from email.utils import parsedate_to_datetime
 from typing import Callable
 
 from dmclient import ApiError, AuthExpired, DreamClient, PATH_SIGNUP_SUBMIT
+from verification import MANUAL_MESSAGE, VERIFY_MESSAGE, requires_verification, verified_signup_id
+
+_CHECK_MANUALLY = "核验遇到验证码，请在到梦空间 App 查看报名记录，不重复提交。"
 
 
 class _Stopped(Exception):
@@ -36,6 +39,11 @@ class _Prepared:
 
     def __repr__(self) -> str:
         return f"<PreparedSignup prefetched={self.prefetched}>"
+
+    @property
+    def status(self) -> str:
+        """Expose terminal prefetch decisions without sharing the private client."""
+        return self._result["status"] if self._result else ""
 
 
 def _result(status: str, code: str = "", msg: str = "", signup_id: str = "",
@@ -81,6 +89,11 @@ def _stop_result(exc: _Stopped) -> dict:
     return _result(exc.status, exc.code, exc.message)
 
 
+def _manual_result(exc: Exception | None = None) -> dict:
+    code = _code(exc.code) if isinstance(exc, ApiError) else "MANUAL_REQUIRED"
+    return _result("verify_required", code, VERIFY_MESSAGE)
+
+
 def _close_session(ctx: _Prepared) -> None:
     if not ctx._session_closed:
         ctx._session_closed = True
@@ -94,6 +107,8 @@ def _read_form(ctx: _Prepared) -> None:
     _assert_current(ctx)
     info = ctx._client.signup_form(ctx._aid)
     _assert_current(ctx)
+    if requires_verification(info):
+        raise _Stopped("verify_required", "MANUAL_REQUIRED", VERIFY_MESSAGE)
     # Use exactly the caller's original _build_signup_data, including its normal
     # no-fields representation. A failed request never becomes an empty form.
     ctx._data = ctx._builder(info, ctx._hub.name or "")
@@ -154,8 +169,12 @@ def prepare(hub, aid: str, build_data: Callable, clock,
         ctx._result = _stop_result(exc)
         ctx.note = exc.message
     except Exception as exc:
-        suffix = f"（业务码 {_code(exc.code)}）" if isinstance(exc, ApiError) else ""
-        ctx.note = f"提前读取报名表单未成功{suffix}；到点按原版读取报名表单后再提交。"
+        if requires_verification(exc):
+            ctx._result = _manual_result(exc)
+            ctx.note = VERIFY_MESSAGE
+        else:
+            suffix = f"（业务码 {_code(exc.code)}）" if isinstance(exc, ApiError) else ""
+            ctx.note = f"提前读取报名表单未成功{suffix}；到点按原版读取报名表单后再提交。"
     finally:
         # A short speculative read must not change the original timeout used by
         # a deadline-time fallback, submission, or later read-only confirmation.
@@ -190,12 +209,14 @@ def _error(ctx: _Prepared, exc: Exception, *, sent: bool, form: bool = False) ->
                        retry_after=_retry_after(exc, ctx._now()))
     if isinstance(exc, AuthExpired) or code in {"10004", "10005", "10007"}:
         return _result("auth_required", code, "登录会话已失效，请在原登录页处理后重新设置任务。")
+    if not form and code == "2000011":
+        return _result("pending_confirmation", code, "平台提示已报名，正在只读核验个人报名记录。")
+    if code == "2000166":
+        return _result("full", code, _message(ctx, exc.msg) or "平台返回名额已满。")
+    if requires_verification(exc):
+        return _manual_result(exc)
     if isinstance(exc, ApiError) and code != "BADJSON":
         msg = _message(ctx, exc.msg)
-        if not form and code == "2000011":
-            return _result("pending_confirmation", code, "平台提示已报名，正在只读核验个人报名记录。")
-        if code == "2000166":
-            return _result("full", code, msg or "平台返回名额已满。")
         if any(s in msg for s in ("报名未开始", "报名尚未开始", "还未开始报名", "还没开始报名",
                                    "不在报名时间", "未到报名时间", "尚未到报名时间")):
             return _result("not_open", code, msg)
@@ -204,16 +225,6 @@ def _error(ctx: _Prepared, exc: Exception, *, sent: bool, form: bool = False) ->
     if sent:
         return _result("unknown", code, "请求已尝试发送，但未获得可确认的结果；仅查询个人报名记录，不重复提交。")
     return _result("failed", code, "读取报名表单未成功，本次未发送报名提交。")
-
-
-def _signup_id(data) -> str:
-    if not isinstance(data, dict):
-        return ""
-    value = data.get("signUpId")
-    if isinstance(value, bool):
-        return ""
-    text = str(value or "").strip()
-    return text if text.isascii() and text.isdigit() and int(text) > 0 else ""
 
 
 def submit(ctx: _Prepared, on_send: Callable[[dict], None] | None = None) -> dict:
@@ -225,8 +236,13 @@ def submit(ctx: _Prepared, on_send: Callable[[dict], None] | None = None) -> dic
     with ctx._lock:
         try:
             _assert_current(ctx)
-            if ctx._result is not None and ctx._result["status"] != "not_open":
+            if ctx._result is not None and ctx._result["status"] not in (
+                    "not_open", "verify_required", "manual_required", "rate_limited"):
                 return dict(ctx._result)
+            if ctx._result is not None and ctx._result["status"] in (
+                    "verify_required", "manual_required"):
+                # 用户已在 App 完成验证后重试：清缓存并重读表单，服务端放行则直提。
+                ctx._result, ctx.prefetched, ctx._data = None, False, None
             if not ctx.prefetched:
                 try:
                     _read_form(ctx)
@@ -256,9 +272,12 @@ def submit(ctx: _Prepared, on_send: Callable[[dict], None] | None = None) -> dic
             ctx._client.before_request = before_request
             try:
                 data = ctx._client.submit(ctx._aid, data=ctx._data)
-                ctx._result = _result("pending_confirmation", "100",
-                                      "提交接口已接受，正在只读核验个人报名记录。",
-                                      signup_id=_signup_id(data))
+                if requires_verification(data):
+                    ctx._result = _manual_result()
+                else:
+                    ctx._result = _result("pending_confirmation", "100",
+                                          "提交接口已接受，正在只读核验个人报名记录。",
+                                          signup_id=verified_signup_id(data, ctx._aid))
             except Exception as exc:
                 if exc is callback_error:
                     raise
@@ -281,12 +300,14 @@ def confirm(ctx: _Prepared) -> dict:
             _assert_current(ctx)
             data = ctx._client.detail(ctx._aid)
             _assert_current(ctx)
+            if requires_verification(data):
+                return _result("unknown", "MANUAL_REQUIRED", _CHECK_MANUALLY)
             if isinstance(data, dict):
                 for key in ("activityId", "id"):
                     value = data.get(key)
                     if value is not None and str(value).strip() and str(value).strip() != ctx._aid:
                         return _result("unknown", "ACTIVITY_MISMATCH", "返回的活动编号与当前任务不一致，未判为报名成功。")
-            sid = _signup_id(data)
+            sid = verified_signup_id(data, ctx._aid)
             if sid:
                 ctx._result = _result("confirmed", "100", "已核验个人报名记录。", signup_id=sid)
                 return dict(ctx._result)
@@ -294,6 +315,8 @@ def confirm(ctx: _Prepared) -> dict:
         except _Stopped as exc:
             return _result("unknown", exc.code, exc.message)
         except Exception as exc:
+            if requires_verification(exc):
+                return _result("unknown", "MANUAL_REQUIRED", _CHECK_MANUALLY)
             code = _code(exc.code) if isinstance(exc, ApiError) else "NETWORK_ERROR"
             return _result("unknown", code, "个人报名记录暂未查明；保留未知结果，不重复提交。")
         finally:

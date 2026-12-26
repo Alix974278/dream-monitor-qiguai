@@ -226,6 +226,115 @@ function esc(s) {
 }
 
 /* ---------------- 详情抽屉 ---------------- */
+function needsVerification(task) {
+  return ["manual_required", "manual_now"].includes(task?.status)
+    || task?.timing?.verify_required === true;
+}
+const verifyAlerted = new Set();
+function alertVerification(task) {
+  const key = `${task.aid || ""}:${task.created || ""}`;
+  if (verifyAlerted.has(key)) return;
+  verifyAlerted.add(key);
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25, 0.5].forEach((t) => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.18);
+    });
+  } catch (_) {}
+  if (window.Notification && Notification.permission === "granted") {
+    new Notification("需要你本人验证", { body: `「${task.name || task.aid}」请打开到梦空间 App 完成验证码，不要在 App 报名，助手会自动继续。` });
+  } else if (window.Notification && Notification.permission === "default") {
+    Notification.requestPermission().catch(() => {});
+  }
+  document.title = "⚠ 需要验证 · 到梦空间助手";
+}
+
+function renderVerificationNotice() {
+  const pending = Object.values(S.auto || {}).filter(needsVerification);
+  pending.forEach(alertVerification);
+  const notice = $("verify-notice");
+  notice.hidden = !pending.length || view === "auto";
+  const message = pending.length === 1 && pending[0].name
+    ? `「${pending[0].name}」请打开到梦空间 App 完成验证码（不要在 App 报名），助手会自动继续提交`
+    : `有 ${pending.length} 项报名需要在到梦空间 App 验证`;
+  if ($("verify-summary").textContent !== message) $("verify-summary").textContent = message;
+}
+
+$("verify-view").addEventListener("click", () => {
+  closeDetail();
+  setView("auto");
+  document.querySelector(".scroll").scrollTop = 0;
+  loadAuto().then(() => $("auto-list").querySelector("[data-verify]")?.scrollIntoView({block: "nearest"}));
+});
+
+function verificationMarkup(aid, task) {
+  return `<section class="verify-card" data-verification="${esc(aid)}" data-version="${esc(task.created)}">
+    <strong>需人工验证 · 活动 ID ${esc(aid)}</strong>
+    <p>请用同一账号打开到梦空间 App，找到这项活动，完成验证并确认报名。助手已停止提交。</p>
+    <div class="verify-actions">
+      <button type="button" class="btn btn--solid btn--sm" data-verify="check">核验报名结果</button>
+      <button type="button" class="btn btn--ghost btn--sm" data-verify="dismiss">移除提醒</button>
+    </div>
+    <p class="verify-result" role="status">核验只查询个人报名记录，不会再次报名。</p>
+  </section>`;
+}
+
+const checkingRecords = new Set();
+async function handleVerification(event) {
+  const button = event.target.closest("[data-verify]");
+  if (!button) return;
+  const card = button.closest("[data-verification]");
+  const aid = card.dataset.verification, created = Number(card.dataset.version);
+  const action = button.dataset.verify, key = JSON.stringify([aid, created]);
+  if (checkingRecords.has(key)) return;
+  checkingRecords.add(key);
+  const feedback = card.querySelector(".verify-result");
+  const buttons = card.querySelectorAll("button");
+  try {
+    if (action === "dismiss" && !await ask({
+      title: "移除验证提醒？", ok: "移除提醒",
+      text: `将移除活动 ${aid} 的本地提醒和这条任务记录。不会报名或取消报名。`,
+    })) return;
+    buttons.forEach(b => b.disabled = true);
+    feedback.textContent = action === "check" ? "正在查询个人报名记录…" : "正在移除提醒…";
+    const response = await fetch("/api/signup/" + action, {
+      method: "POST", headers: {"content-type": "application/json"},
+      body: JSON.stringify({ aid, created }),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.error || "请刷新后再试。");
+    feedback.textContent = result.msg;
+    if (action === "check" && !result.confirmed) return;
+    detailCache.delete(aid);
+    if (drawerAid === aid) closeDetail();
+    if (S.auto?.[aid]?.created === created) delete S.auto[aid];
+    renderVerificationNotice();
+    toast(result.msg);
+    if (autoLoading) await autoLoading;
+    await loadAuto();
+    if (result.confirmed) {
+      await pull().catch(() => {});
+      if (view === "mine") await loadMine();
+    }
+  } catch (error) {
+    feedback.textContent = String(error.message || error);
+  } finally {
+    checkingRecords.delete(key);
+    buttons.forEach(b => b.disabled = false);
+  }
+}
+for (const id of ["d-body", "auto-list"]) $(id).addEventListener("click", handleVerification);
+
+function showVerification(aid, task) {
+  if (String(drawerAid) !== String(aid)) return;
+  $("d-title").textContent = task.name || aid;
+  $("d-body").innerHTML = verificationMarkup(aid, task);
+  $("d-body").querySelector("[data-verify]").focus();
+}
+
 async function openDetail(aid) {
   drawerAid = String(aid);
   $("drawer").classList.add("is-on");
@@ -233,6 +342,11 @@ async function openDetail(aid) {
   $("scrim").classList.add("is-on");
   $("d-title").textContent = "读取中…";
   $("d-body").innerHTML = "";
+
+  if (needsVerification(S.auto?.[aid])) {
+    showVerification(aid, S.auto[aid]);
+    return;
+  }
 
   let d = detailCache.get(aid);
   if (d && (!d.eligibility_checked_at || boardNow() - d.eligibility_checked_at > 30 ||
@@ -299,13 +413,16 @@ async function openDetail(aid) {
   // 报名状态：详情里的 canJoin / cancel / signUpId 说了算
   const sid = String(d.signUpId ?? "0");
   // injoin 在未报名时也返回 true，只能看 signUpId
-  const mine = !["", "0", "None", "null", "undefined"].includes(sid);
+  const mine = /^[0-9]{1,64}$/.test(sid) && /[1-9]/.test(sid);
   const canJoin = Board.status(d, boardNow()) === "open" && !mine;
   const canCancel = d.can_cancel === true && mine;
   const scheduled = (S.auto || {})[aid];
 
   let action = "";
-  if (mine) {
+  if (needsVerification(scheduled)) {
+    showVerification(aid, scheduled);
+    return;
+  } else if (mine) {
     action = `<div class="d-actions">
       <button class="btn btn--done" id="d-joined" type="button" disabled>已报名</button>
       <button class="btn btn--ghost" id="d-cancel" type="button" ${canCancel ? "" : "disabled"}>取消报名</button>
@@ -450,6 +567,7 @@ function signStart(d) {
 }
 
 const AUTO_LABEL = {
+  manual_required: "需人工验证", manual_now: "需人工验证",
   pending: "等待中", retry: "尝试中", success: "已报名", failed: "未成功", cancelled: "已取消",
   claimed: "任务已接管", submitting: "正在提交", unknown: "结果待核验",
 };
@@ -468,10 +586,14 @@ function autoStatusLabel(task) {
 }
 
 function unresolvedAuto(aid) {
-  return ["claimed", "submitting", "unknown"].includes((S.auto || {})[aid]?.status);
+  return needsVerification(S.auto?.[aid]) || ["claimed", "submitting", "unknown"].includes((S.auto || {})[aid]?.status);
 }
 
 function explainUnresolvedAuto(aid) {
+  if (needsVerification(S.auto?.[aid])) {
+    showVerification(aid, S.auto[aid]);
+    return;
+  }
   toast((S.auto || {})[aid]?.status === "unknown"
     ? "该任务的结果待核验，请先到到梦空间 App 查看个人报名记录，避免重复提交。"
     : "后台正在处理此活动的定时任务，请等待结果，不要重复提交。");
@@ -483,7 +605,7 @@ async function doAuto(aid, at) {
   const name = item.name || "这条活动";
   const ok = await ask({
     title: "设定时报名？",
-    text: `「${name}」报名一开始（${fmtAutoTime(at)}，北京时间），后台会自动替你提交报名。需要你保持在本站登录状态，并保持主程序运行、电脑开机联网。`,
+    text: `「${name}」将在 ${fmtAutoTime(at)}（北京时间）由本机提交。请保持登录、主程序运行和电脑联网。如需验证，请及时在到梦空间 App 完成报名。`,
     ok: "设定时",
   });
   if (!ok) return;
@@ -535,7 +657,9 @@ let autoListSignature = "";
 
 function scheduleAutoPoll() {
   clearTimeout(autoPollTimer);
-  if (view === "auto" && !document.hidden) autoPollTimer = setTimeout(loadAuto, 1000);
+  const nearOpening = Object.values(S.auto || {}).some(job =>
+    AUTO_CANCELLABLE.has(job.status) && Math.abs(Number(job.join_start) - boardNow()) < 60);
+  if (!document.hidden && (view === "auto" || nearOpening)) autoPollTimer = setTimeout(loadAuto, 1000);
 }
 
 function autoTimingMarkup(it) {
@@ -558,8 +682,11 @@ function autoTimingMarkup(it) {
 
 function renderAuto(items) {
   const box = $("auto-list");
+  items = [...items].sort((a,b) => Number(needsVerification(b)) - Number(needsVerification(a)));
+  const waiting = items.filter(needsVerification).length;
+  const timed = items.filter(it => it.status !== "manual_now").length;
   $("auto-note").textContent = items.length
-    ? `共 ${items.length} 条定时任务 · 北京时间 · 后台执行，关闭网页不影响；请保持主程序运行、电脑开机联网`
+    ? `${waiting ? waiting + " 项需人工验证 · " : ""}${timed} 条定时任务 · 北京时间 · 请保持主程序运行、电脑开机联网`
     : "还没有定时任务。到「活动」里点开一条未开始的活动，选「定时报名」。";
   const signature = JSON.stringify(items);
   if (signature === autoListSignature) return;
@@ -568,6 +695,15 @@ function renderAuto(items) {
   box.innerHTML = items.map((it, idx) => {
     const live = AUTO_CANCELLABLE.has(it.status);
     const handling = ["claimed", "submitting"].includes(it.status);
+    if (needsVerification(it)) {
+      return `<div class="row row--auto row--verify">
+        <span class="row-idx">${String(idx + 1).padStart(2,"0")}</span>
+        <div class="row-main">
+          <h3 class="row-title">${esc(it.name || it.aid)}</h3>
+          <p class="row-sub">${it.status === "manual_now" ? "立即报名" : "定时报名"} · ${esc(fmtAutoTime(it.join_start))}（北京时间）</p>
+          ${verificationMarkup(it.aid, it)}
+        </div></div>`;
+    }
     return `<div class="row row--auto" data-auto-aid="${esc(it.aid)}">
       <span class="row-idx">${String(idx + 1).padStart(2, "0")}</span>
       <div class="row-main">
@@ -597,10 +733,11 @@ async function loadAuto() {
       const items = Array.isArray(j.items) ? j.items : [];
       const previousDrawerStatus = drawerAid ? (S.auto || {})[drawerAid]?.status : null;
       S.auto = Object.fromEntries(items.map(item => [String(item.aid), item]));
+      renderVerificationNotice();
       if (j.clock && typeof j.clock === "object") S.clock = j.clock;
       renderClock(S.clock);
       renderAuto(items);
-      if (drawerAid && detailCache.has(drawerAid) && $("drawer").classList.contains("is-on") && previousDrawerStatus !== S.auto[drawerAid]?.status) openDetail(drawerAid);
+      if (drawerAid && $("drawer").classList.contains("is-on") && previousDrawerStatus !== S.auto[drawerAid]?.status) openDetail(drawerAid);
     } catch (e) {
       autoListSignature = "";
       $("auto-list").innerHTML = `<div class="empty">读取失败：${esc(String(e && e.message || e))}</div>`;
@@ -640,6 +777,12 @@ async function doSignup(aid) {
       body: JSON.stringify({ aid }),
     });
     const j = await r.json();
+    if (j.status === "manual_required") {
+      await loadAuto();
+      if (needsVerification(S.auto?.[aid])) showVerification(aid, S.auto[aid]);
+      else await ask({ title: "需人工验证", text: j.error, ok: "知道了" });
+      return;
+    }
     if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
     await afterSignupChange(aid, j.msg || "报名成功");
   } catch (e) {
@@ -710,7 +853,8 @@ function setView(name, push = true) {
     if (location.hash !== h) history.replaceState(null, "", h);
   }
   if (view === "score") loadScore();
-  if (view !== "auto") clearTimeout(autoPollTimer);
+  renderVerificationNotice();
+  if (view !== "auto") scheduleAutoPoll();
   if (view === "auto") loadAuto();
   if (view === "mine") loadMine();
   renderUpdateNotice();
@@ -890,7 +1034,15 @@ async function pull() {
   const next = await r.json();
   if (serial < lastPullApplied) return;
   lastPullApplied = serial;
+  const oldTask = S.auto?.[drawerAid];
   S = next;
+  renderVerificationNotice();
+  if (drawerAid && (needsVerification(oldTask) || needsVerification(S.auto?.[drawerAid])) &&
+      (oldTask?.created !== S.auto?.[drawerAid]?.created || oldTask?.status !== S.auto?.[drawerAid]?.status)) {
+    detailCache.delete(drawerAid);
+    openDetail(drawerAid);
+  }
+  if (view !== "auto") scheduleAutoPoll();
   if (Number.isFinite(S.server_now)) serverOffset = S.server_now - Date.now() / 1000;
   restoreFilter();
   if (S.mine_warming && !window.__mineRetry) {
@@ -1071,7 +1223,7 @@ if (location.hash === "#auto") setView("auto", false);
 let pollTimer = null;
 function schedulePoll() {
   const hasData = !!(S.items && S.items.length);
-  const wait = S.busy ? 400 : (S.enriching ? 900 : (hasData ? 15000 : 800));
+  const wait = Object.values(S.auto || {}).some(needsVerification) ? 800 : (S.busy ? 400 : (S.enriching ? 900 : (hasData ? 15000 : 800)));
   clearTimeout(pollTimer);
   pollTimer = setTimeout(async () => {
     try { await pull(); } catch (_) { /* 下轮重试，保持阅读内容。 */ }
@@ -1083,5 +1235,5 @@ schedulePoll();
 /* 只更新本机定时状态，不加速活动同步，也不由浏览器发送定时报名。 */
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) clearTimeout(autoPollTimer);
-  else if (view === "auto") loadAuto();
+  else loadAuto();
 });

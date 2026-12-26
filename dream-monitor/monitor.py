@@ -13,11 +13,14 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from requests.exceptions import HTTPError
+
 from detail_cache import DetailCache
 from dmclient import ApiError, AuthExpired, DreamClient, find_list
 from notify import Notifier
 import rules as R
 from store import Store
+from verification import MANUAL_MESSAGE, requires_verification
 
 log = logging.getLogger("monitor")
 ROOT = Path(__file__).resolve().parent
@@ -508,6 +511,10 @@ class Monitor:
         if not allow and not self.rules.get("include"):
             log.warning("自动报名已开启但未限定范围（rules.include 或 auto_signup.only_ids 为空），跳过")
             return
+        # CLI 可切换账号并复用数据库。交给用户后，后续名额变化不再触发同一账号的提交。
+        manual_key = f"signup_verification:{self.client.uid}"
+        if self.store.was_notified(act["aid"], manual_key):
+            return
         gap = cfg.get("min_interval", 60)
         if time.time() - self._last_signup < gap:
             log.info("自动报名冷却中，跳过 %s", act["name"])
@@ -515,12 +522,24 @@ class Monitor:
         self._last_signup = time.time()
         try:
             res = self.client.submit(act["aid"], data="", remark=cfg.get("remark", ""))
-            log.warning("自动报名成功: %s %s", act["name"], json.dumps(res, ensure_ascii=False)[:200])
-            self.notifier.send("自动报名成功", f"{act['name']}\n{json.dumps(res, ensure_ascii=False)[:400]}",
-                               act.get("url", ""))
-        except ApiError as e:
-            log.warning("自动报名失败 [%s] %s ← %s", e.code, e.msg, act["name"])
-            self.notifier.send("自动报名失败", f"{act['name']}\n[{e.code}] {e.msg}", act.get("url", ""))
+        except (ApiError, HTTPError) as e:
+            if not requires_verification(e):
+                if not isinstance(e, ApiError):
+                    raise
+                log.warning("自动报名失败 [%s] %s ← %s", e.code, e.msg, act["name"])
+                self.notifier.send("自动报名失败", f"{act['name']}\n[{e.code}] {e.msg}", act.get("url", ""))
+                return
+        else:
+            if not requires_verification(res):
+                log.warning("自动报名成功: %s %s", act["name"], json.dumps(res, ensure_ascii=False)[:200])
+                self.notifier.send("自动报名成功", f"{act['name']}\n{json.dumps(res, ensure_ascii=False)[:400]}",
+                                   act.get("url", ""))
+                return
+
+        self.store.mark_notified(act["aid"], manual_key)
+        self.store.log_event(act["aid"], act["name"], "signup_verification", MANUAL_MESSAGE)
+        log.warning("%s：%s", act["name"], MANUAL_MESSAGE)
+        self.notifier.send("报名需人工验证", f"{act['name']}\n{MANUAL_MESSAGE}", act.get("url", ""))
 
     # ------------------------------------------------------------ 统计
     def summary(self, acts: list[dict]) -> str:

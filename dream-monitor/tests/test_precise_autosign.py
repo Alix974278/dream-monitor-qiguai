@@ -13,8 +13,10 @@ import unittest
 from unittest.mock import patch
 
 from autosign import Scheduler
+from dmclient import ApiError
 from precision.clock import Clock
 from users import Users
+from verification import MANUAL_MESSAGE, VERIFY_MESSAGE
 
 
 class VirtualTime:
@@ -212,6 +214,8 @@ class FakeHub:
         value = script.pop(0) if len(script) > 1 else script[0]
         if isinstance(value, Exception):
             raise value
+        if isinstance(value, dict):
+            return value
         return {'status': value, 'msg': '离线结果', 'code': '2000166' if value == 'full' else '100'}
 
     def confirm_signup(self, context):
@@ -281,19 +285,22 @@ class PreciseSchedulerTests(unittest.TestCase):
         self.assertLess(self.users.history[1][3], timing['actual_send_monotonic'])
 
     def test_discovery_freeze_preparation_and_send_have_separate_deadlines(self):
-        planned = self.add(delay=150)
+        # LEAD=210 发现、T-180 预热、T-60 冻结、T-30 刷新表单、T0 发送。
+        planned = self.add(delay=300)
         self.assertEqual(self.scheduler.snapshot('u'), {})
-        self.virtual.advance(30)
+        self.virtual.advance(90)
         self.scheduler.tick()
         self.assertTrue(self.virtual.waiting())
         self.assertEqual(self.authority.frozen, [])
-        self.virtual.advance(60)
-        self.eventually(lambda: len(self.authority.frozen) == 1)
         self.assertEqual(self.hub.prepared, [])
-        self.assertTrue(self.virtual.waiting())
+        self.virtual.advance(30)
+        self.eventually(lambda: self.hub.prepared == [('a', 220)])
+        self.assertEqual(self.authority.frozen, [])
+        self.virtual.advance(120)
+        self.eventually(lambda: len(self.authority.frozen) == 1)
         self.virtual.advance(30)
         self.ready()
-        self.assertEqual(self.hub.prepared, [('a', 220)])
+        self.assertEqual(self.hub.prepared, [('a', 220), ('a', 370)])
         self.assertEqual(self.hub.posts, [])
         self.virtual.advance(30)
         self.assertEqual(self.state('success')['actual_send_at'], planned)
@@ -327,13 +334,15 @@ class PreciseSchedulerTests(unittest.TestCase):
         self.assertFalse(timing['prefetched'])
         self.assertEqual(timing['prepare_note'], '到点按原流程取得表单')
         self.assertEqual(self.hub.fallback_reads, ['a'])
-        self.assertEqual(len(self.hub.prepared), 1)
+        # 预热读一次 + T-30 刷新一次。
+        self.assertEqual(len(self.hub.prepared), 2)
 
     def test_unexpected_prepare_exception_is_retried_once_at_deadline(self):
         self.hub.prepare_errors['a'] = 1
         self.add()
         self.ready()
-        self.assertEqual(len(self.hub.prepared), 1)
+        # 预热失败后 T-30 刷新重试成功，到点不再重复准备。
+        self.assertEqual(len(self.hub.prepared), 2)
         self.virtual.advance(5)
         self.state('success')
         self.assertEqual(len(self.hub.prepared), 2)
@@ -435,7 +444,7 @@ class PreciseSchedulerTests(unittest.TestCase):
         self.assertEqual(len(self.hub.posts), 3)
 
     def test_definite_full_auth_rate_limit_and_rejections_do_not_retry(self):
-        for status in ('full', 'auth_required', 'rate_limited', 'manual_required', 'failed', 'cancelled'):
+        for status in ('full', 'auth_required', 'rate_limited', 'failed', 'cancelled'):
             with self.subTest(status=status):
                 aid = status
                 self.hub.scripts[aid] = [status]
@@ -448,6 +457,72 @@ class PreciseSchedulerTests(unittest.TestCase):
                 self.assertEqual(timing['result_status'], status)
                 self.assertEqual(sum(key == aid for key, _ in self.hub.posts), 1)
                 self.assertNotIn(aid, self.hub.confirmed)
+
+    def test_prefetch_verification_waits_for_user_and_does_not_submit_early(self):
+        context = SimpleNamespace(aid='a', status='verify_required', prefetched=False, note=VERIFY_MESSAGE)
+        with patch.object(self.hub, 'prepare_signup', return_value=context):
+            self.add(delay=30)
+            timing = self.state('verification_waiting')
+            self.assertEqual((timing['attempts'], timing['sent_count']), (0, 0))
+            self.assertTrue(timing['verify_required'])
+            self.assertEqual(timing['result_status'], 'verify_required')
+            self.assertEqual(timing['message'], VERIFY_MESSAGE)
+            self.assertFalse(timing['needs_confirmation'])
+            # 非终态：DB 保持 claimed，等用户在 App 验证放行。
+            self.assertEqual([row[2] for row in self.users.history], ['claimed'])
+            self.assertEqual(self.users.auto_get('u', 'a')['status'], 'claimed')
+            self.assertEqual(self.hub.invoked, [])
+            self.scheduler.cancel('u', 'a')
+            self.users.auto_del('u', 'a')
+            self.virtual.advance(30)
+            self.eventually(lambda: self.hub.closed == ['a'])
+        self.assertEqual(self.hub.invoked, [])
+
+    def test_prefetch_verification_exception_waits_and_polls(self):
+        with patch.object(self.hub, 'prepare_signup', side_effect=ApiError('11111', '请提交验证码计算结果')) as read:
+            self.add(delay=30)
+            self.state('verification_waiting')
+            self.virtual.advance(4)
+            self.eventually(lambda: read.call_count >= 2)
+            self.assertEqual(self.hub.invoked, [])
+            self.scheduler.cancel('u', 'a')
+            self.users.auto_del('u', 'a')
+            self.virtual.advance(30)
+        self.assertEqual(self.hub.invoked, [])
+
+    def test_submission_verification_retries_every_800ms(self):
+        for aid, outcome in (('a', 'manual_required'), ('b', ApiError('11111', '请提交验证码计算结果')),
+                             ('c', {'status': 'not_open', 'msg': '请提交验证码计算结果'})):
+            with self.subTest(aid=aid):
+                self.hub.scripts[aid] = [outcome]
+                self.add(aid)
+                self.assertTrue(self.virtual.waiting())
+                self.virtual.advance(5)
+                timing = self.state('verification_retrying', aid)
+                self.assertEqual(timing['result_status'], 'verify_required')
+                self.assertEqual(timing['message'], VERIFY_MESSAGE)
+                self.assertTrue(timing['verify_required'])
+                self.assertEqual(sum(key == aid for key, _ in self.hub.posts), 1)
+                self.virtual.advance(.8)
+                self.eventually(lambda: sum(key == aid for key, _ in self.hub.posts) == 2)
+                self.assertNotIn(aid, self.hub.confirmed)
+                self.scheduler.cancel('u', aid)
+                self.users.auto_del('u', aid)
+                self.virtual.advance(2)
+                self.eventually(lambda: aid in self.hub.closed)
+
+    def test_verification_during_confirmation_keeps_unknown_and_blocks_resubmission(self):
+        self.hub.confirmations['a'] = {'status': 'confirmed', 'signup_id': '700', 'captchaRequired': True}
+        self.add()
+        self.ready()
+        self.virtual.advance(5)
+        timing = self.state('unknown')
+        self.assertTrue(timing['needs_confirmation'])
+        self.assertIn('验证码', timing['message'])
+        self.virtual.advance(10)
+        self.assertEqual(self.scheduler.tick(), [])
+        self.assertEqual(len(self.hub.posts), 1)
+        self.assertEqual(self.hub.confirmed, ['a'])
 
     def test_unknown_or_timeout_only_confirms_and_never_blindly_repeats(self):
         for index, outcome in enumerate(('unknown', TimeoutError('offline response lost'))):
@@ -568,13 +643,14 @@ class ConditionalUsersTests(unittest.TestCase):
         self.assertEqual(self.users.auto_get('offline', 'a')['status'], 'pending')
 
     def test_recovery_excludes_pending_retry_and_completed_rows(self):
-        for index, status in enumerate(('claimed', 'submitting', 'pending', 'retry', 'success')):
+        for index, status in enumerate(('claimed', 'submitting', 'pending', 'retry', 'success', 'manual_required')):
             aid = str(index)
             self.users.auto_add('offline', aid, aid, 2000)
             self.users.auto_mark('offline', aid, status)
         self.assertEqual(self.users.auto_recover_claimed(), 2)
         self.assertEqual([row['status'] for row in self.users.auto_list('offline')],
-                         ['unknown', 'unknown', 'pending', 'retry', 'success'])
+                         ['unknown', 'unknown', 'pending', 'retry', 'success', 'manual_required'])
+        self.assertEqual({row['status'] for row in self.users.auto_due(2000)}, {'pending', 'retry'})
         self.assertEqual(self.users.auto_recover_claimed(), 0)
 
 

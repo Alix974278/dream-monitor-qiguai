@@ -1,0 +1,15 @@
+{
+  "files": {
+    "autosign.py": "39f98cb2d79c8a791df8d1f76582bc683ba69e01b3daae6876a27491606038e6",
+    "gui_server.py": "697e543e6e6156d60cffe7ad0f9c163868493edaa9125f44dd46b6a05f1ef9e1",
+    "monitor.py": "21c98e72f038428c744649ddcecc09bef5cf84e089e676ffcd1ba9734f231fb6",
+    "precision/signup.py": "dfe0329b22f872bef0cb64e70115b111a9d27accc0b5ffe127d5a84ff0b52aef",
+    "users.py": "e22f2e7756b052dc85088a0ec534b2b793abfd3032a5d6930637c47288a36516",
+    "verification.py": "4b6ec3c95fc828a35c65c18531ea6a7bc93d1ba349151a1201b12cbacc32a811",
+    "ui/app.js": "b6e5e923c7e7660bab3b874b4cd759b47b22c14a37bab7750076212fc2f62966",
+    "ui/index.html": "b29b2c9b9a5069a97f7b5f814485e555bf2726c5bb172795448dcee445b56286",
+    "ui/app.css": "8a0cc24646d7072b47f9f48293057ec2b013f6ce37340a89949320c17004e327"
+  },
+  "Hub.signup": "b5a2c33efc143697c4b55b377c664cbdf1e9730c9b4cbfa646449a4fd7b337b7",
+  "timed_ui_section": "b3ace5b479e6c9016ff1d639b56b0d485476693ea22acaef319913c0f4dd5cea"
+}

@@ -13,14 +13,18 @@ import time
 from typing import Any, Callable, Mapping
 
 from precision.clock import Clock
+from verification import MANUAL_MESSAGE, VERIFY_MESSAGE, requires_verification, verified_signup_id
 
-LEAD = 120.0                 # 提前发现，不提前发送报名
+LEAD = 210.0                 # 提前发现，不提前发送报名
 POLL = 1.0                   # 本地发现间隔，不决定发起时刻
 FREEZE_BEFORE = 60.0
-PREPARE_BEFORE = 30.0
+PREPARE_BEFORE = 180.0   # 预热：提前触发验证码，给用户留验证时间
+VERIFY_POLL = 2.0        # 预热等待验证期间重读表单间隔
+CAPTCHA_RETRY_INTERVAL = 0.8
+CAPTCHA_RETRY_WINDOW = 90.0
 GIVE_UP_AFTER = 300.0         # 保留原版迟到窗口
 RETRY_DELAYS = (0.25, 0.5)
-_TERMINAL = {"success", "failed", "unknown", "cancelled"}
+_TERMINAL = {"success", "failed", "unknown", "cancelled", "manual_required"}
 _OWNED = ("claimed", "submitting")
 
 
@@ -41,6 +45,14 @@ class _LocalAuthority:
 
 def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, Mapping) else getattr(value, key, default)
+
+
+def _manual_required(result):
+    status = _get(result, "status")
+    if status in {"full", "auth_required", "rate_limited", "cancelled"}:
+        return False
+    return (status in {"manual_required", "verify_required"} or _get(result, "code") == "MANUAL_REQUIRED"
+            or requires_verification(result))
 
 
 def _finite(value):
@@ -84,12 +96,14 @@ class _Job:
     needs_confirmation: bool = False
     result_status: str = ""
     sent_attempts: set[int] = field(default_factory=set)
+    verify_alerted: bool = False
+    verify_since: float | None = None
 
 
 class Scheduler:
     def __init__(self, users, hub_of: Callable[[str], object | None],
                  log: Callable[[str], None] | None = None, *, authority=None,
-                 event_factory=None, max_tasks_per_user: int = 4, max_tasks: int = 32):
+                 event_factory=None, max_tasks_per_user: int = 4, max_tasks: int = 32, on_verify=None):
         self.users = users
         self.hub_of = hub_of
         self._log = log or (lambda message: None)
@@ -98,6 +112,7 @@ class Scheduler:
         self.max_tasks_per_user = max(1, min(4, int(max_tasks_per_user)))
         self.max_tasks = max(1, min(64, int(max_tasks)))
         self._event_factory = event_factory or threading.Event
+        self._on_verify = on_verify
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._lock = threading.RLock()
@@ -117,6 +132,20 @@ class Scheduler:
             self._log(message)
         except Exception:
             pass
+
+    def _alert_verify(self, job):
+        with self._lock:
+            if job.verify_alerted:
+                return
+            job.verify_alerted = True
+            if job.verify_since is None:
+                job.verify_since = self.clock.monotonic()
+        self._log_safe(f"需要本人验证：{job.name[:40]}｜{VERIFY_MESSAGE}")
+        if self._on_verify:
+            try:
+                self._on_verify(job.uid, job.aid, job.name, VERIFY_MESSAGE)
+            except Exception:
+                pass
 
     def start(self):
         with self._lock:
@@ -356,18 +385,28 @@ class Scheduler:
             job.phase, job.in_flight = "preparing", True
         try:
             context = job.hub.prepare_signup(job.aid)
+            manual = _manual_required(context)
             with self._lock:
                 job.context = context
                 job.prefetched = (bool(_get(context, "prefetched", False))
                                   and self.clock.monotonic() < job.deadline)
-                job.prepare_note = str(_get(context, "note", ""))[:500]
-        except Exception:
-            # 预读只是优化。没有生成 ctx 时到点再试一次，绝不编造空表单。
+                job.prepare_note = VERIFY_MESSAGE if manual else str(_get(context, "note", ""))[:500]
+        except Exception as exc:
+            manual = requires_verification(exc)
+            # 仅普通预读失败允许到点再读，验证要求立即交给用户。
             with self._lock:
-                job.prepare_note = "提前准备未完成；到点按原报名流程再尝试读取表单。"
+                job.prepare_note = VERIFY_MESSAGE if manual else "提前准备未完成；到点按原报名流程再尝试读取表单。"
         finally:
             with self._lock:
                 job.in_flight = False
+        if manual:
+            # 预热命中验证码：非终态，强提醒用户去 App 验证，DB 保持 claimed。
+            self._alert_verify(job)
+            with self._lock:
+                job.phase = "verification_waiting"
+                job.message = VERIFY_MESSAGE
+                job.result_status = "verify_required"
+            return True
         with self._lock:
             if not self._live_locked(job):
                 return False
@@ -428,16 +467,18 @@ class Scheduler:
             job.phase, job.in_flight = "confirming", True
         try:
             result = job.hub.confirm_signup(job.context)
-        except Exception:
-            result = {"status": "unknown", "msg": "暂时无法核验个人报名记录；不会自动重发。"}
+            manual = _manual_required(result)
+        except Exception as exc:
+            manual = requires_verification(exc)
+            result = {"status": "unknown"}
         finally:
             with self._lock:
                 job.in_flight = False
         with self._lock:
             if not self._live_locked(job):
                 return
-        sid = str(_get(result, "signup_id", "") or "")
-        if _get(result, "status") == "confirmed" and sid.isdigit() and int(sid) > 0:
+        sid = verified_signup_id({"signUpId": _get(result, "signup_id")}, job.aid)
+        if not manual and _get(result, "status") == "confirmed" and sid:
             with self._lock:
                 job.needs_confirmation = False
                 self._uncertain.discard((job.uid, job.aid))
@@ -446,10 +487,15 @@ class Scheduler:
             with self._lock:
                 job.needs_confirmation = True
                 self._uncertain.add((job.uid, job.aid))
-            self._finish(job, "unknown", "尚未核实个人报名记录；请人工查看，不会自动重发。", "unknown")
+            note = ("核验遇到验证码，请在到梦空间 App 查看报名记录，不重复提交。" if manual else
+                    "尚未核实个人报名记录；请人工查看，不会自动重发。")
+            self._finish(job, "unknown", note)
 
     def _submit(self, job):
-        for attempt in range(1, 4):
+        attempt = 0
+        verify_deadline = None
+        while True:
+            attempt += 1
             with self._lock:
                 if not self._live_locked(job):
                     return
@@ -469,15 +515,20 @@ class Scheduler:
                     self._finish(job, "failed", "本次发起已被取消或本地检查阻止，未发送请求。", "cancelled")
                     return
                 result = {"status": "unknown"}
-            except Exception:
-                result = {"status": "unknown" if job.sent_count > before_sent else "failed",
-                          "msg": "请求结果尚未明确，请核验。" if job.sent_count > before_sent else "到点报名流程未完成，未发起提交。"}
+            except Exception as exc:
+                if requires_verification(exc):
+                    result = {"status": "manual_required"}
+                else:
+                    result = {"status": "unknown" if job.sent_count > before_sent else "failed",
+                              "msg": "请求结果尚未明确，请核验。" if job.sent_count > before_sent else "到点报名流程未完成，未发起提交。"}
             finally:
                 with self._lock:
                     job.in_flight = False
             status = str(_get(result, "status", "unknown"))
             message = str(_get(result, "msg", "") or _get(result, "message", "") or "接口未返回可确认的结果。")
-            if status in {"not_open", "full", "auth_required", "manual_required", "rate_limited", "failed", "cancelled"}:
+            if _manual_required(result):
+                status, message = "verify_required", VERIFY_MESSAGE
+            if status in {"not_open", "full", "auth_required", "rate_limited", "failed", "cancelled"}:
                 with self._lock:
                     self._uncertain.discard((job.uid, job.aid))
                     job.needs_confirmation = False
@@ -485,6 +536,29 @@ class Scheduler:
                 if not self._live_locked(job):
                     return
                 job.result_status = status
+            if status == "verify_required":
+                # 开抢撞验证码：强提醒 + 800ms 重试兜底，用户验证完即直提。
+                self._alert_verify(job)
+                now = self.clock.monotonic()
+                if verify_deadline is None:
+                    verify_deadline = now + CAPTCHA_RETRY_WINDOW
+                if now >= verify_deadline:
+                    self._finish(job, "manual_required", MANUAL_MESSAGE)
+                    return
+                with self._lock:
+                    job.phase = "verification_retrying"
+                    job.message = VERIFY_MESSAGE
+                if not self._wait_until(job, now + CAPTCHA_RETRY_INTERVAL):
+                    return
+                continue
+            if status == "rate_limited":
+                retry_after = _finite(_get(result, "retry_after")) or 2.0
+                if verify_deadline is not None and self.clock.monotonic() < verify_deadline:
+                    if not self._wait_until(job, self.clock.monotonic() + min(max(retry_after, 0.8), 5.0)):
+                        return
+                    continue
+                self._finish(job, "failed", message, status)
+                return
             if status == "not_open" and attempt < 3:
                 with self._lock:
                     job.phase = "retrying"
@@ -501,14 +575,42 @@ class Scheduler:
             self._finish(job, "failed", message, status)
             return
 
+    def _verify_wait(self, job, until):
+        """预热等待验证：每 VERIFY_POLL 重读表单，放行后 phase 离开 waiting。"""
+        while job.phase == "verification_waiting":
+            if self.clock.monotonic() >= until:
+                return True
+            if not self._wait_until(job, min(until, self.clock.monotonic() + VERIFY_POLL)):
+                return False
+            if not self._prepare(job):
+                return False
+        return True
+
     def _run(self, job):
         try:
-            if not self._freeze(job):
-                return
+            # 预热阶段用未冻结截止时间提前触发验证码；T-60 再冻结校时。
+            job.deadline = self.clock.deadline_monotonic(job.join_start)
             if not self._wait_until(job, job.deadline - PREPARE_BEFORE) or not self._check_current(job):
                 return
             if not self._prepare(job):
                 return
+            if not self._verify_wait(job, job.deadline - FREEZE_BEFORE):
+                return
+            if not self._freeze(job):
+                return
+            if job.phase == "verification_waiting":
+                if not self._verify_wait(job, job.deadline - 1.0):
+                    return
+            elif self.clock.monotonic() < job.deadline - PREPARE_BEFORE:
+                pass
+            # T-30 刷新表单确保新鲜；仍撞验证码则等到开抢前 1 秒。
+            if not self._wait_until(job, job.deadline - 30.0):
+                return
+            if True:
+                if not self._prepare(job):
+                    return
+                if not self._verify_wait(job, job.deadline - 1.0):
+                    return
             # 先持久化，再精确等待；发起回调不得写 SQLite。
             if not self._mark(job, "submitting", "已进入定时提交等待；若进程中断，请核验后再重新启用。"):
                 self._cancel_job(job, "计划已更新，旧任务不再发送。", persist=False)
@@ -568,6 +670,7 @@ class Scheduler:
                         "prepared_at": _finite(_get(job.context, "prepared_at")),
                         "prepare_note": str(_get(job.context, "note", None) or job.prepare_note)[:500],
                         "in_flight": job.in_flight, "needs_confirmation": job.needs_confirmation,
+                        "verify_required": job.phase in {"verification_waiting", "verification_retrying"},
                         "result_status": job.result_status, "message": job.message,
                     },
                 }

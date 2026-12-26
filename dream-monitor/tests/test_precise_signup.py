@@ -22,6 +22,7 @@ import requests
 import dmclient
 from dmclient import DreamClient, PATH_DETAIL, PATH_SIGNUP_INFO, PATH_SIGNUP_SUBMIT
 from precision import signup
+from verification import MANUAL_MESSAGE, VERIFY_MESSAGE
 
 
 def original_builder():
@@ -215,6 +216,69 @@ class PreciseSignupTests(unittest.TestCase):
         self.assertFalse(self.router.submitted())
         self.builder.assert_not_called()
 
+    def test_verification_on_prefetch_stops_before_form_builder_or_post(self):
+        for response in (error("11111", "请提交验证码计算结果 mock-secret-token"),
+                         ok({"needCaptcha": True})):
+            with self.subTest(body=response.body):
+                self.router.respond(PATH_SIGNUP_INFO, response)
+                before = len(self.router.calls)
+                ctx = self.prepare()
+                self.assertEqual((ctx.status, ctx.note), ("verify_required", VERIFY_MESSAGE))
+                self.assertFalse(ctx.prefetched)
+                # 用户验证放行后重试：清缓存重读表单并直接提交。
+                before_posts = len(self.router.submitted())
+                self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
+                self.assertEqual(len(self.router.submitted()), before_posts + 1)
+
+    def test_verification_on_fallback_never_sends(self):
+        self.router.respond(PATH_SIGNUP_INFO, requests.Timeout(), error("11111", "请提交验证码计算结果"))
+        ctx = self.prepare()
+        result = signup.submit(ctx)
+        self.assertEqual((result["status"], result["code"]), ("verify_required", "11111"))
+        self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
+        self.assertEqual(len(self.router.submitted()), 1)
+
+    def test_verification_on_submit_stops_even_if_not_open_or_id_present(self):
+        for response in (error("11111", "报名尚未开始，请提交验证码计算结果 mock-secret-token"),
+                         ok({"captchaRequired": True, "signUpId": 55}),
+                         Response({"msg": "请提交验证码计算结果"}, status=400)):
+            with self.subTest(body=response.body):
+                ctx = self.prepare()
+                before = len(self.router.submitted())
+                self.router.respond(PATH_SIGNUP_SUBMIT, response)
+                result = signup.submit(ctx)
+                self.assertEqual((result["status"], result["msg"]), ("verify_required", VERIFY_MESSAGE))
+                self.assertEqual(result["signup_id"], "")
+                # 用户验证放行后重试：清缓存重读表单再提交成功。
+                self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
+                self.assertEqual(len(self.router.submitted()), before + 2)
+
+    def test_confirmation_challenge_keeps_result_unknown_and_does_not_repost(self):
+        ctx = self.prepare()
+        signup.submit(ctx)
+        self.router.respond(PATH_DETAIL, ok({"captchaRequired": True, "signUpId": 77}),
+                            error("11111", "请提交验证码计算结果"))
+        for _ in range(2):
+            result = signup.confirm(ctx)
+            self.assertEqual((result["status"], result["signup_id"]), ("unknown", ""))
+            self.assertEqual(result["code"], "MANUAL_REQUIRED")
+            signup.submit(ctx)
+        self.assertEqual(len(self.router.submitted()), 1)
+
+    def test_explicit_business_codes_keep_priority_over_challenge_wording(self):
+        for code, expected in (("429", "rate_limited"), ("10005", "auth_required"),
+                               ("2000166", "full"), ("2000011", "pending_confirmation")):
+            with self.subTest(code=code):
+                ctx = self.prepare()
+                self.router.respond(PATH_SIGNUP_SUBMIT, error(code, "请提交验证码计算结果"))
+                result = signup.submit(ctx)
+                self.assertEqual((result["status"], result["code"]), (expected, code))
+                if code == "429":
+                    # 限流允许调度层退避后重试，不再缓存终态。
+                    self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
+                else:
+                    self.assertEqual(signup.submit(ctx), result)
+
     def test_read_only_confirmation_requires_positive_personal_id(self):
         ctx = self.prepare()
         self.router.respond(PATH_SIGNUP_SUBMIT, ok({"signUpId": 123}))
@@ -286,13 +350,13 @@ class PreciseSignupTests(unittest.TestCase):
         self.assertEqual(len(self.router.submitted()), 2)
         self.assertEqual([c["path"] for c in self.router.calls].count(PATH_SIGNUP_INFO), 1)
 
-    def test_http_429_keeps_retry_after_and_stops(self):
+    def test_http_429_keeps_retry_after_and_can_retry(self):
         ctx = self.prepare()
         self.router.respond(PATH_SIGNUP_SUBMIT, Response({}, status=429, headers={"Retry-After": "3"}))
         result = signup.submit(ctx)
         self.assertEqual((result["status"], result["retry_after"]), ("rate_limited", 3.0))
-        self.assertEqual(signup.submit(ctx), result)
-        self.assertEqual(len(self.router.submitted()), 1)
+        self.assertEqual(signup.submit(ctx)["status"], "pending_confirmation")
+        self.assertEqual(len(self.router.submitted()), 2)
 
     def test_callback_exception_propagates_and_prevents_the_post(self):
         ctx = self.prepare()

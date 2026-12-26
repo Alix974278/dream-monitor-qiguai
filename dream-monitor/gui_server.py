@@ -40,7 +40,8 @@ sys.path.insert(0, str(ROOT))
 
 import yaml  # noqa: E402
 
-from dmclient import DreamClient, ApiError  # noqa: E402
+from dmclient import DreamClient, ApiError, AuthExpired  # noqa: E402
+from verification import MANUAL_MESSAGE, requires_verification, verified_signup_id  # noqa: E402
 from monitor import Monitor  # noqa: E402
 import board_rules as BR  # noqa: E402
 import autosign
@@ -374,34 +375,82 @@ class Hub:
         self.log(msg)
         return {"ok": True, "msg": msg}
 
+    def _manual_signup(self, aid: str) -> dict:
+        with AUTO_EDIT_LOCK:
+            if HUBS.get(self.uid) is not self or not USERS.record_manual_signup(
+                    self.uid, aid, self._name_of(aid), MANUAL_MESSAGE):
+                raise ValueError("账号或任务已变化。请在 App 核对报名记录，勿重复提交。")
+        self.log(f"活动 {aid} 需要人工验证。{MANUAL_MESSAGE}")
+        return manual_response()
+
     def signup(self, aid: str) -> dict:
         aid = str(aid or "").strip()
         if not aid:
             raise ValueError("缺少活动 ID")
         c = self.mon.client
-        info = c.signup_form(aid)
-        data = _build_signup_data(info, self.name or "")
-        self.log(f"报名「{self._name_of(aid)}」表单 {len(data)} 字节：{data[:160]}")
+        submitting = False
         try:
+            info = c.signup_form(aid)
+            if requires_verification(info):
+                return self._manual_signup(aid)
+            data = _build_signup_data(info, self.name or "")
+            if HUBS.get(self.uid) is not self or c is not self.mon.client:
+                raise ValueError("账号已切换，未提交报名。")
+            submitting = True
             res = c.submit(aid, data=data)
-            self.log(f"报名返回：{str(res)[:220]}")
-        except ApiError as e:
-            self.log(f"报名失败：[{e.code}] {e.msg}")
+        except Exception as e:
+            if requires_verification(e):
+                return self._manual_signup(aid)
+            if not isinstance(e, ApiError) or not submitting:
+                raise
             if str(e.code) == "2000011":
                 return self._after_signup(aid, f"你已经报过「{self._name_of(aid)}」了")
             item = next((it for it in self.items if it["aid"] == aid), None)
             raise ValueError(_friendly_signup_error(e.code, e.msg, item))
-        sid = ""
-        if isinstance(res, dict):
-            d = res.get("data")
-            if isinstance(d, dict):
-                sid = str(d.get("signUpId") or "")
-            elif d is not None:
-                sid = str(d)
+        if requires_verification(res):
+            return self._manual_signup(aid)
+        sid = verified_signup_id(res, aid)
         return self._after_signup(aid, f"已报名「{self._name_of(aid)}」" + (f"（编号 {sid}）" if sid else ""))
 
-    # The manual signup and all login/list/detail methods above remain the
-    # original implementation. Only the timed scheduler uses these callbacks.
+    def check_manual_signup(self, aid: str, task: dict) -> dict:
+        """只查当前账号的最新活动详情。禁止重登、重取表单或重新提交。"""
+        client = self.mon.client
+        token = client.token
+        try:
+            detail = client.detail(aid)
+        except ApiError as exc:
+            if isinstance(exc, AuthExpired) or str(exc.code) in {"10004", "10005", "10007"}:
+                return {"ok": True, "confirmed": False, "msg": "助手登录已失效。请先在 App 查看记录，完成报名后再登录助手核验。"}
+            return {"ok": True, "confirmed": False, "msg": "平台暂未提供记录。请在 App 查看，助手不会重发。"}
+        except Exception:
+            return {"ok": True, "confirmed": False, "msg": "暂时无法连接平台。请稍后再核验，助手不会重发。"}
+        msg = "已查到个人报名记录。录取结果请以 App 为准。"
+        with AUTO_EDIT_LOCK:
+            if (HUBS.get(self.uid) is not self or self.mon.client is not client
+                    or client.token != token or str(client.uid) != self.uid):
+                raise ValueError("账号已变化，请刷新后再核验。")
+            if USERS.auto_get(self.uid, aid) != task:
+                raise ValueError("任务已变化，请刷新后再核验。")
+            if requires_verification(detail) or not verified_signup_id(detail, aid):
+                return {"ok": True, "confirmed": False, "msg": "尚未查到这项活动的个人报名编号。请在 App 核对，稍后可再查。"}
+            if task["status"] == "manual_now":
+                changed = USERS.remove_manual_signup(self.uid, aid, task["created"])
+            else:
+                changed = USERS.auto_mark_if_current(
+                    self.uid, aid, task["created"], task["join_start"], "success", msg,
+                    expected_statuses=("manual_required",))
+            if not changed:
+                raise ValueError("任务已变化，请刷新后再核验。")
+            self.mine_at, self._mine_cache = 0.0, []
+            try:
+                detail = BR.stamp_detail(detail, self.uid)
+                self.mon.cache.put_many({aid: detail})
+                self._patch_item(aid, detail)
+            except Exception:
+                self.log("个人报名记录已核实，活动列表将在下一轮同步时更新。")
+        return {"ok": True, "confirmed": True, "msg": msg}
+
+    # Only the timed scheduler uses these callbacks.
     def prepare_signup(self, aid: str):
         return precise_signup.prepare(self, aid, _build_signup_data, TIME_AUTH.clock,
                                       is_current=lambda: HUBS.get(self.uid) is self)
@@ -563,6 +612,29 @@ DELETING_USERS: set[str] = set()
 SCHED: "autosign.Scheduler | None" = None
 TIME_AUTH = TimeAuthority()
 AUTO_EDIT_LOCK = threading.RLock()
+IMMEDIATE_IN_FLIGHT: set[tuple[str, str]] = set()
+MANUAL_STATES = {"manual_required", "manual_now"}
+
+
+def manual_response() -> dict:
+    return {"ok": False, "status": "manual_required", "error": MANUAL_MESSAGE}
+
+
+def signup_once(hub: Hub, aid: str) -> dict:
+    """同一账号和活动只接受一个在途请求。锁外发网络请求，避免阻塞其他活动。"""
+    key = (hub.uid, aid)
+    with AUTO_EDIT_LOCK:
+        status = (USERS.auto_get(*key) or {}).get("status")
+        if status in MANUAL_STATES:
+            return manual_response()
+        if key in IMMEDIATE_IN_FLIGHT or status in {"pending", "retry", "claimed", "submitting", "unknown"}:
+            raise ValueError("已有报名任务或结果待核验，请先查看定时报名。")
+        IMMEDIATE_IN_FLIGHT.add(key)
+    try:
+        return hub.signup(aid)
+    finally:
+        with AUTO_EDIT_LOCK:
+            IMMEDIATE_IN_FLIGHT.discard(key)
 
 
 def get_hub(uid: str) -> Hub | None:
@@ -614,7 +686,7 @@ def _token_alive(uid: str, token: str) -> bool:
 
 # ------------------------------------------------------------------ HTTP
 class Handler(SimpleHTTPRequestHandler):
-    server_version = "DMDesk/2.2.2-local.2.3"
+    server_version = "DMDesk/2.2.2-local.2.6.0"
 
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(UI_DIR), **kw)
@@ -762,6 +834,8 @@ class Handler(SimpleHTTPRequestHandler):
             for item in items:
                 measured = timing.get(str(item["aid"])) or {}
                 if (measured.get("created") == item.get("created") and
+                        not (item["status"] == "success" and
+                             measured.get("timing", {}).get("result_status") == "manual_required") and
                         measured.get("join_start") == item.get("join_start")):
                     item["timing"] = measured.get("timing", {})
             self._json({"items": items, "clock": TIME_AUTH.state()})
@@ -969,6 +1043,26 @@ class Handler(SimpleHTTPRequestHandler):
         elif u.path == "/api/token":
             hub.refresh_token()
             self._json({"ok": True})
+        elif u.path in ("/api/signup/check", "/api/signup/dismiss"):
+            if self.headers.get_content_type() != "application/json":
+                self._json({"ok": False, "error": "需要 JSON 请求"}, 415)
+                return
+            aid = str(body.get("aid") or "").strip()
+            task = USERS.auto_get(uid, aid)
+            if (not task or task["status"] not in MANUAL_STATES
+                    or body.get("created") != task["created"]):
+                self._json({"ok": False, "error": "验证提醒已变化，请刷新后查看。"}, 409)
+                return
+            if u.path == "/api/signup/dismiss":
+                if not USERS.remove_manual_signup(uid, aid, task["created"]):
+                    self._json({"ok": False, "error": "提醒已变化，请刷新后查看。"}, 409)
+                    return
+                self._json({"ok": True, "msg": "已移除提醒，未向平台发送请求。"})
+                return
+            try:
+                self._json(hub.check_manual_signup(aid, task))
+            except ValueError as exc:
+                self._json({"ok": False, "error": str(exc)}, 409)
         elif u.path in ("/api/auto", "/api/auto/cancel"):
             aid = str(body.get("aid") or "").strip()
             if not aid:
@@ -976,6 +1070,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if u.path == "/api/auto/cancel":
                 with AUTO_EDIT_LOCK:
+                    if (USERS.auto_get(uid, aid) or {}).get("status") in MANUAL_STATES:
+                        self._json(manual_response(), 409)
+                        return
                     if SCHED is not None:
                         SCHED.cancel(uid, aid)
                     USERS.auto_del(uid, aid)
@@ -1013,6 +1110,12 @@ class Handler(SimpleHTTPRequestHandler):
             if at_f * 1000 < time.time() * 1000:
                 pass  # 已经到点也允许加，调度器会立刻尝试
             with AUTO_EDIT_LOCK:
+                if (USERS.auto_get(uid, aid) or {}).get("status") in MANUAL_STATES:
+                    self._json(manual_response(), 409)
+                    return
+                if (uid, aid) in IMMEDIATE_IN_FLIGHT:
+                    self._json({"ok": False, "error": "正在报名，请勿重复提交。"}, 409)
+                    return
                 if SCHED is not None:
                     SCHED.cancel(uid, aid)
                 USERS.auto_add(uid, aid, name, at_f)
@@ -1024,7 +1127,7 @@ class Handler(SimpleHTTPRequestHandler):
             aid = str(body.get("aid") or "").strip()
             try:
                 if u.path == "/api/signup":
-                    self._json(hub.signup(aid))
+                    self._json(signup_once(hub, aid))
                 else:
                     self._json(hub.cancel_signup(aid))
             except ApiError as e:
@@ -1072,9 +1175,18 @@ def main() -> int:
     except OSError:
         print(f"无法使用本机端口 {args.port}。请查看已打开的助手窗口，或关闭占用该端口的程序后再启动。")
         return 1
+    USERS.recover_manual_reminders()
     TIME_AUTH.start()
+    def _on_verify(uid, aid, name, message):
+        # 强提醒推送：读取 config.yaml 的 notify 配置（Bark/Server酱），无配置则仅日志+UI响铃。
+        try:
+            from notify import Notifier as _Notifier
+            _Notifier(BASE_CFG.get("notify") or {}).send(
+                "需要你本人验证", f"「{name}」{message}")
+        except Exception as _e:
+            print(f"验证推送未发送：{type(_e).__name__}", flush=True)
     SCHED = autosign.Scheduler(USERS, get_hub, log=lambda m: print(m, flush=True),
-                              authority=TIME_AUTH)
+                              authority=TIME_AUTH, on_verify=_on_verify)
     SCHED.start()
 
     shown = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host

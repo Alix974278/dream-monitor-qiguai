@@ -1,5 +1,5 @@
 {
-  "project_version": "2.2.2-local.2.5.1",
+  "project_version": "2.2.2-local.2.6.0",
   "target": "Windows 10/11 x64",
   "python": {
     "version": "3.14.10",
@@ -104,5 +104,11 @@
     "filter_assertions": 14,
     "live_account_verified": false
   },
-  "display_credit": "by 奇怪同学"
+  "display_credit": "by 奇怪同学",
+  "verification_v26": {
+    "manual_in_official_app": true,
+    "no_automatic_challenge_solving": true,
+    "live_account_verified": false,
+    "test_mode": "Offline, synthetic data and loopback HTTP on Windows"
+  }
 }
