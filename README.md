@@ -6,7 +6,7 @@
 
 v2.8.0 新增助手内过验证码，滑块、算术题都在助手里弹窗过。这个功能没实测过，改的都是推测，用的时候留意一下，不行把日志发我。
 
-[旧版 v2.5.1（没有验证码功能）](https://github.com/Alix974278/dream-monitor-qiguai/releases/tag/v2.5.1)
+[旧版 v2.5.1（报名时没验证码的学校用这个更稳定）](https://github.com/Alix974278/dream-monitor-qiguai/releases/tag/v2.5.1)
 
 ## 怎么定时抢课
 
