@@ -2,7 +2,7 @@
 
 **提前选好想抢的课程或校园活动，设置「定时报名」，报名一开放，脚本就会用你的账号自动提交报名。** 程序在 Windows 本机运行，设好任务后可以关闭看板网页，保持主程序运行、电脑开机联网即可。
 
-**[下载 v2.5.1 Windows 完整包](https://github.com/Alix974278/dream-monitor-qiguai/releases/download/v2.5.1/dream-monitor-v2.5.1-windows-x64.zip)** · [在线浏览源码](dream-monitor/) · [版本下载与更新记录](https://github.com/Alix974278/dream-monitor-qiguai/releases)
+**[下载 v2.8.0 Windows 完整包](https://github.com/Alix974278/dream-monitor-qiguai/releases/tag/v2.8.0)** · [在线浏览源码](dream-monitor/) · [版本下载与更新记录](https://github.com/Alix974278/dream-monitor-qiguai/releases)
 
 ## 怎么定时抢课
 
