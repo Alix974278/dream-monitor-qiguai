@@ -245,7 +245,7 @@ function alertVerification(task) {
     });
   } catch (_) {}
   if (window.Notification && Notification.permission === "granted") {
-    new Notification("需要你本人验证", { body: `「${task.name || task.aid}」请在助手弹窗里完成验证码，不要打开 App，助手会自动提交。` });
+    new Notification("需要你本人验证", { body: `「${task.name || task.aid}」请在助手弹窗里完成验证码，别在手机上登录到梦空间，会把助手踢下线，验证完助手会自动提交。` });
   } else if (window.Notification && Notification.permission === "default") {
     Notification.requestPermission().catch(() => {});
   }
@@ -258,7 +258,7 @@ function renderVerificationNotice() {
   const notice = $("verify-notice");
   notice.hidden = !pending.length || view === "auto";
   const message = pending.length === 1 && pending[0].name
-    ? `「${pending[0].name}」请在助手弹窗里完成验证码（不要打开 App），助手会自动提交`
+    ? `「${pending[0].name}」请在助手弹窗里完成验证码（别在手机上登录到梦空间，会把助手踢下线），助手会自动提交`
     : `有 ${pending.length} 项报名需要在助手弹窗验证`;
   if ($("verify-summary").textContent !== message) $("verify-summary").textContent = message;
 }
@@ -273,7 +273,7 @@ $("verify-view").addEventListener("click", () => {
 function verificationMarkup(aid, task) {
   return `<section class="verify-card" data-verification="${esc(aid)}" data-version="${esc(task.created)}">
     <strong>需人工验证 · 活动 ID ${esc(aid)}</strong>
-    <p>请在助手弹窗里完成验证码，不要打开 App（会把助手踢下线）。建议开抢前约15秒内完成，验证完助手自动提交。</p>
+    <p>请在助手弹窗里完成验证码，别在手机上登录到梦空间，会把助手踢下线。建议开抢前约15秒内完成，验证完助手自动提交。</p>
     <div class="verify-actions">
       <button type="button" class="btn btn--solid btn--sm" data-captcha-open="${esc(aid)}">在助手里验证</button>
       <button type="button" class="btn btn--ghost btn--sm" data-verify="check">核验报名结果</button>
@@ -432,7 +432,7 @@ async function openDetail(aid) {
   } else if (scheduled && scheduled.status === "unknown") {
     action = `<div class="d-actions">
       <button class="btn btn--done" type="button" disabled>结果待核验</button>
-      <span class="d-hint">可能已有报名请求发出。请先在到梦空间 App 核验个人报名记录，避免重复提交。</span>
+      <span class="d-hint">可能已有报名请求发出。请先在助手里核对个人报名记录，避免重复提交。</span>
     </div>`;
   } else if (scheduled && ["claimed", "submitting"].includes(scheduled.status)) {
     action = `<div class="d-actions">
@@ -471,7 +471,7 @@ async function openDetail(aid) {
   $("d-body").innerHTML = rows.map(([k, v]) =>
     `<span class="dk">${k}</span><span class="dv">${esc(v || "—")}</span>`).join("")
     + (way ? `<div class="drawer-note"><b>报名制</b>　${esc(way)}</div>` : "")
-    + (isReview ? `<div class="drawer-note"><b>审核制</b>　待审核的人也占名额，这里显示的剩余可能偏乐观，最终以 App 为准。</div>` : "")
+    + (isReview ? `<div class="drawer-note"><b>审核制</b>　待审核的人也占名额，这里显示的剩余可能偏乐观，最终以官方记录为准。</div>` : "")
     + action;
 
   const ab = $("d-auto");
@@ -606,7 +606,7 @@ async function doAuto(aid, at) {
   const name = item.name || "这条活动";
   const ok = await ask({
     title: "设定时报名？",
-    text: `「${name}」将在 ${fmtAutoTime(at)}（北京时间）由本机提交。请保持登录、主程序运行和电脑联网。如需验证，请在助手弹窗里完成验证码，不要打开 App。`,
+    text: `「${name}」将在 ${fmtAutoTime(at)}（北京时间）由本机提交。请保持登录、主程序运行和电脑联网。如需验证，请在助手弹窗里完成验证码。别在手机上登录到梦空间，会把助手踢下线。`,
     ok: "设定时",
   });
   if (!ok) return;
@@ -678,7 +678,7 @@ function autoTimingMarkup(it) {
   const message = typeof timing.message === "string" && timing.message ? timing.message : phases[timing.phase] || "";
   return `<div class="auto-timing">${facts.map(text => `<span>${esc(text)}</span>`).join("")}</div>`
     + (message ? `<p class="auto-phase">${esc(message)}</p>` : "")
-    + (it.status === "unknown" ? '<p class="auto-unknown">可能已有请求发出。请先到到梦空间 App 核验个人报名记录，避免重复提交。</p>' : "");
+    + (it.status === "unknown" ? '<p class="auto-unknown">可能已有请求发出。请先在助手里核对个人报名记录，避免重复提交。</p>' : "");
 }
 
 function renderAuto(items) {
@@ -1255,7 +1255,7 @@ function openCaptcha(aid){
   m.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center";
   m.innerHTML = `<div style="background:#fff;color:#111;border-radius:14px;padding:20px;max-width:420px;width:92%">
     <h3 style="margin:0 0 8px">完成验证码</h3>
-    <p style="margin:0 0 12px;font-size:14px">不要打开 App。建议开抢前约15秒内完成，验证完助手自动提交。</p>
+    <p style="margin:0 0 12px;font-size:14px">别在手机上登录到梦空间，会把助手踢下线。建议开抢前约15秒内完成，验证完助手自动提交。</p>
     <div id="captcha-box"></div>
     <div id="captcha-arith" hidden>
       <p id="captcha-q"></p>

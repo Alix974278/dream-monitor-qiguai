@@ -98,7 +98,7 @@ def _friendly_signup_error(code: str, msg: str, item: dict | None) -> str:
             return "这个活动的报名已经结束了"
     if str(code) == "-2000":
         return (base + "。如果是审核制活动，"
-                "待审核的人也算在名额里，可能是没名额了，去 App 里看一眼最准。")
+                "待审核的人也算在名额里，可能是没名额了，以官方记录为准。")
     return base
 
 
@@ -379,7 +379,7 @@ class Hub:
         with AUTO_EDIT_LOCK:
             if HUBS.get(self.uid) is not self or not USERS.record_manual_signup(
                     self.uid, aid, self._name_of(aid), MANUAL_MESSAGE):
-                raise ValueError("账号或任务已变化。请在 App 核对报名记录，勿重复提交。")
+                raise ValueError("账号或任务已变化。请在助手里核对报名记录，勿重复提交。")
         self.log(f"活动 {aid} 需要人工验证。{MANUAL_MESSAGE}")
         return manual_response()
 
@@ -420,11 +420,11 @@ class Hub:
             detail = client.detail(aid)
         except ApiError as exc:
             if isinstance(exc, AuthExpired) or str(exc.code) in {"10004", "10005", "10007"}:
-                return {"ok": True, "confirmed": False, "msg": "助手登录已失效。请先在 App 查看记录，完成报名后再登录助手核验。"}
+                return {"ok": True, "confirmed": False, "msg": "助手登录已失效。请先在助手里核对报名记录。"}
             return {"ok": True, "confirmed": False, "msg": "平台暂未提供记录。请在 App 查看，助手不会重发。"}
         except Exception:
             return {"ok": True, "confirmed": False, "msg": "暂时无法连接平台。请稍后再核验，助手不会重发。"}
-        msg = "已查到个人报名记录。录取结果请以 App 为准。"
+        msg = "已查到个人报名记录。最终录取结果以官方记录为准。"
         with AUTO_EDIT_LOCK:
             if (HUBS.get(self.uid) is not self or self.mon.client is not client
                     or client.token != token or str(client.uid) != self.uid):
@@ -432,7 +432,7 @@ class Hub:
             if USERS.auto_get(self.uid, aid) != task:
                 raise ValueError("任务已变化，请刷新后再核验。")
             if requires_verification(detail) or not verified_signup_id(detail, aid):
-                return {"ok": True, "confirmed": False, "msg": "尚未查到这项活动的个人报名编号。请在 App 核对，稍后可再查。"}
+                return {"ok": True, "confirmed": False, "msg": "尚未查到这项活动的个人报名编号。请在助手里核对，稍后可再查。"}
             if task["status"] == "manual_now":
                 changed = USERS.remove_manual_signup(self.uid, aid, task["created"])
             else:
