@@ -1,17 +1,17 @@
 {
   "files": {
     "autosign.py": "4c5c5d56907627aee683c072cb5b0b9d5b0c581a99598fd5153e6e0ffdc0df23",
-    "gui_server.py": "fa290de88c9cf3576a984ee539f28e2f0b073d3d03b14a30c15a661f2bf10f39",
+    "gui_server.py": "4e763998cde387f0e9065683340b749813c533e97d788b9f01bb28640d7d8a4b",
     "monitor.py": "21c98e72f038428c744649ddcecc09bef5cf84e089e676ffcd1ba9734f231fb6",
     "precision/signup.py": "007052f76a7442bfed29fb0feacdfca3386aaf2b6f1a70b12e41b8212219bb46",
     "users.py": "e22f2e7756b052dc85088a0ec534b2b793abfd3032a5d6930637c47288a36516",
-    "verification.py": "48f0d42a69a4a7e8b0be0c5c582299f20e99da1d7bc23be4807f54135894e577",
-    "ui/app.js": "48cc6d7c31c0730498a36ffb4377d67a1e85d1dd83a9110748f798a14cff4390",
-    "ui/index.html": "b29b2c9b9a5069a97f7b5f814485e555bf2726c5bb172795448dcee445b56286",
+    "verification.py": "b4dbcc15b02c93099fe41a3b4627703da4cf008cfaaf7abe76004aa1f610da17",
+    "ui/app.js": "3c1de3d68f8b7f2caba03730bb2ffc384f26b79880efb2ae336295eaef99e1bc",
+    "ui/index.html": "6a30b6b551a0f2c3b76f8ec5d7dc25c421d46653a713fe9c8b5b0f453ce0f407",
     "ui/app.css": "8a0cc24646d7072b47f9f48293057ec2b013f6ce37340a89949320c17004e327",
     "dmclient.py": "207cd80b09244a6de666d1b148b882aba90c6365085c98741a594c4c9065153b"
   },
   "Hub.signup": "b5a2c33efc143697c4b55b377c664cbdf1e9730c9b4cbfa646449a4fd7b337b7",
   "DreamClient.submit": "7e5d4005e9c1743e02d11ee0d4ad50ba19d6725a578429b1dc718748f4f06c22",
-  "timed_ui_section": "b3ace5b479e6c9016ff1d639b56b0d485476693ea22acaef319913c0f4dd5cea"
+  "timed_ui_section": "91cc361a9fc2fa388c4f74e1cd04a77f2935b60d732549fa03bb8bde611b36bd"
 }

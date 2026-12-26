@@ -606,7 +606,7 @@ async function doAuto(aid, at) {
   const name = item.name || "这条活动";
   const ok = await ask({
     title: "设定时报名？",
-    text: `「${name}」将在 ${fmtAutoTime(at)}（北京时间）由本机提交。请保持登录、主程序运行和电脑联网。如需验证，请及时在到梦空间 App 完成报名。`,
+    text: `「${name}」将在 ${fmtAutoTime(at)}（北京时间）由本机提交。请保持登录、主程序运行和电脑联网。如需验证，请在助手弹窗里完成验证码，不要打开 App。`,
     ok: "设定时",
   });
   if (!ok) return;

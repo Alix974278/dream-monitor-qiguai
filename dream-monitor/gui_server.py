@@ -689,7 +689,7 @@ def _token_alive(uid: str, token: str) -> bool:
 
 # ------------------------------------------------------------------ HTTP
 class Handler(SimpleHTTPRequestHandler):
-    server_version = "DMDesk/2.2.2-local.2.6.0"
+    server_version = "DMDesk/2.2.2-local.2.8.0"
 
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(UI_DIR), **kw)

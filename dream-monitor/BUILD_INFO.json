@@ -1,5 +1,5 @@
 {
-  "project_version": "2.2.2-local.2.6.0",
+  "project_version": "2.2.2-local.2.8.0",
   "target": "Windows 10/11 x64",
   "python": {
     "version": "3.14.10",

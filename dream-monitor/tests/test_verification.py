@@ -77,7 +77,7 @@ class VerificationTests(unittest.TestCase):
             self.assertFalse(requires_verification(http_error(status, {"msg": prompt})))
 
     def test_message_is_fixed_and_actionable(self):
-        for phrase in ("同一账号", "到梦空间官方 App", "完成验证和报名", "核验", "不会重复提交"):
+        for phrase in ("助手弹窗", "不要打开 App", "踢下线", "自动继续提交", "不会重复提交"):
             self.assertIn(phrase, MANUAL_MESSAGE)
 
     def test_personal_id_confirmed_only_for_matching_activity(self):
